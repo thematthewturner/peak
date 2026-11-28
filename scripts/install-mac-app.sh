@@ -12,6 +12,7 @@ cat > "$app/Contents/MacOS/peak" <<SH
 #!/bin/bash
 # Apps opened from Finder don't get the shell's PATH, so the paths are fixed at install time.
 cd "$repo/services/backend"
+export PEAK_APP_BUNDLE="$app"
 exec "$uv_bin" run --extra mac python -m peak.local >> "\$HOME/Library/Logs/Peak.log" 2>&1
 SH
 chmod +x "$app/Contents/MacOS/peak"
