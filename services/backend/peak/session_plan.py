@@ -83,6 +83,8 @@ def choose_section(db, user_id: str, today: date) -> str:
 
 # ---- picking questions -----------------------------------------------------------------------
 def pick(db, user_id, *, section=None, skill_id=None, difficulty=None, exclude=(), avoid_families=()) -> Item | None:
+    from .timed import reserved_item_ids
+    exclude = set(exclude) | reserved_item_ids(db, user_id)  # never a question from her running timed module
     seen = select(Attempt.item_id).where(Attempt.user_id == user_id)
     q = (select(Item).join(Skill, Skill.id == Item.skill_id)
          .where(Item.status == "verified", Item.benchmark_locked.is_(False), Item.id.not_in(seen)))
@@ -125,6 +127,8 @@ def build(db, user_id: str, minutes: int, today: date, seed: int | None = None, 
           section: str | None = None, only_skill: str | None = None) -> dict:
     """only_skill: 'Just this skill' from Change session. Everything stays spaced and fresh, but unmixed."""
     rng = random.Random(seed)
+    from .timed import reserved_item_ids
+    reserved = reserved_item_ids(db, user_id)  # first: an expired timed module is graded before stats and due tickets
     skills = {s.id: s for s in db.scalars(select(Skill).where(Skill.parent_id.is_(None)))}
     stats = skill_stats(db, user_id)
     due = db.scalars(select(Ticket).where(Ticket.user_id == user_id, Ticket.state.in_(DUE_STATES),
@@ -174,6 +178,8 @@ def build(db, user_id: str, minutes: int, today: date, seed: int | None = None, 
         avoid = {origin_item.family_id} if origin_item and origin_item.family_id else set()
         label = t.rule or t.cue or "your fix"
         if t.state == "RETRY_DUE":
+            if origin_item and origin_item.id in reserved:
+                continue  # in her running timed module: the reattempt and its proof wait for the next session
             if origin_item:
                 steps.append(step("reattempt", origin_item, "warmup", "From your log: the question you missed, two days later",
                                   ticket_id=t.id, rule=t.rule))
