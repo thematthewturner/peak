@@ -67,6 +67,7 @@ export default function QuestionCard({
   const [savedCue, setSavedCue] = useState<string | null>(null);
   const [tipOpen, setTipOpen] = useState(!!tip);
   const [retryOn, setRetryOn] = useState("");
+  const [deferred, setDeferred] = useState(false);
 
   useEffect(() => { setStarted(Date.now()); }, [item.id]);
 
@@ -95,6 +96,7 @@ export default function QuestionCard({
         confidence: phase === "answer" ? conf : null, elapsed_ms: Math.min(Date.now() - started, 3_600_000),
         flags: { ...(flags ?? {}), ...(assisted ? { aided: true } : {}), ...(phase === "retry" ? { cold_retry: true } : {}) },
       });
+      if (r.needs_cold_retry && !r.revealed) { setDeferred(true); return; }
       if (phase === "answer") {
         setFirst({ answer, result: r });
         if (r.revealed) { setResult(r); setPhase("reveal"); }
@@ -230,7 +232,7 @@ export default function QuestionCard({
         </details>
       )}
 
-      {phase === "answer" && (
+      {phase === "answer" && !deferred && (
         <div className="actions">
           <div className="conf" role="group" aria-label="How sure are you?">
             <span title={WHY.confidence}>How sure?</span>
@@ -244,7 +246,14 @@ export default function QuestionCard({
         </div>
       )}
 
-      {phase === "retry" && (
+      {deferred && (
+        <div className="actions">
+          <div className="note retry"><b>That one doesn’t open the explanation yet.</b><span>It needs a later retry on your own, with no help and an answer entered. Nothing is revealed until then.</span></div>
+          <div className="row"><button className="go" onClick={() => onDone({ correct: null, sureWrong: false, fixSaved: false })}>Done</button></div>
+        </div>
+      )}
+
+      {phase === "retry" && !deferred && (
         <div className="actions">
           <div className="note retry">
             <b>{coldRetry ? "Try this again without the clock." : "Not quite. One more look, no clock."}</b>

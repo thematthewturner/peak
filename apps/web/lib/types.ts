@@ -87,6 +87,7 @@ export type ModuleReview = {
     entry_error: string | null;
     seen_before: boolean;
     desmos_used: boolean;
+    redacted?: boolean;
   }[];
   stamina: { stage_before: number; stage_after: number; promoted: boolean; message: string };
 };

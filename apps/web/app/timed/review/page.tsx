@@ -120,6 +120,14 @@ function LoadReview({ id, api, ready }: { id: string; api: Api; ready: boolean }
             const item = items.get(row.item_id);
             const retrying = retryId === row.attempt_id && item;
             const headingId = `review-${row.attempt_id}`;
+            if (row.redacted) return (
+              <li className="timed-panel" key={row.attempt_id}>
+                <h3 className="timed-question-heading" id={headingId}>
+                  <span className="timed-question-number" aria-label={`Question ${row.n}`}>{row.n}</span> {DOMAIN[row.domain] ?? row.domain}
+                </h3>
+                <p className="hint">Hidden for now. This question is waiting on its cold retry from another module.</p>
+              </li>
+            );
             return (
               <li className="timed-panel" key={row.attempt_id}>
                 <div className="row spread">
