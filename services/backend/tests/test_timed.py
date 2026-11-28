@@ -678,6 +678,7 @@ def test_previous_module_review_hides_an_item_reused_by_the_running_one(clients,
             assert r["redacted"] is False and r["correct"] is True
     assert old["review"]["correct"] == 22 - len(shared)  # totals don't give it away either
     assert "%" not in old["review"]["stamina"]["message"] and "hidden" in old["review"]["stamina"]["message"]
+    assert old["review"]["answered"] == 22 and old["review"]["pacing"]["blanks"] == 0  # hidden, not unanswered
     listed = [a for a in student.get("/api/attempts?limit=200").json() if a["item_id"] in shared]
     assert listed and all(a["correct"] is False and a["hidden"] is True for a in listed)
     student.put(f"/api/timed/modules/{second['id']}/responses", json={"seq": 1, "responses": answers(second, right)})
@@ -1007,13 +1008,15 @@ def test_guided_warmup_defers_a_reattempt_sitting_in_the_running_module(clients,
                 created=(datetime.now(timezone.utc) - timedelta(days=3)).isoformat())
     db.add(a)
     db.flush()
-    db.add(Ticket(user_id=uid, skill_id=origin.skill_id, origin_attempt_id=a.id, cause="execution",
-                  micro_skill="sign_slips", state="RETRY_DUE", repaired_at=(date.today() - timedelta(days=3)).isoformat(),
-                  next_due=date.today().isoformat()))
+    t = Ticket(user_id=uid, skill_id=origin.skill_id, origin_attempt_id=a.id, cause="execution",
+               micro_skill="sign_slips", state="RETRY_DUE", repaired_at=(date.today() - timedelta(days=3)).isoformat(),
+               next_due=date.today().isoformat())
+    db.add(t)
     db.commit()
     plan = session_plan.build(db, uid, 45, date.today(), seed=1, section="math")
     assert origin.id not in {s.get("item_id") for s in plan["steps"]}
     assert not set(m_id["id"] for m_id in m["items"]) & {s.get("item_id") for s in plan["steps"]}
+    assert not any(s.get("ticket_id") == t.id for s in plan["steps"])  # its fresh proof waits too
 
 
 def test_attempt_history_settles_an_expired_module_before_listing(clients, db, monkeypatch):
@@ -1024,3 +1027,100 @@ def test_attempt_history_settles_an_expired_module_before_listing(clients, db, m
     listed = student.get("/api/attempts?limit=200").json()
     assert sum(1 for a in listed if a["item_id"] in {it["id"] for it in m["items"]}) == 22
     assert all(a["hidden"] is True and a["correct"] is False for a in listed)  # all blank misses, awaiting retries
+
+
+# ---- fourth review round -----------------------------------------------------------------------------
+def two_module_attempts(db, uid, item, *, later_correct):
+    """An original timed miss on `item`, then a later module's answer on it before any cold retry."""
+    done = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()  # both modules are over
+    first, later = (Session(user_id=uid, purpose="timed", mode="timed", ended=done) for _ in range(2))
+    db.add_all([first, later])
+    db.flush()
+    now = datetime.now(timezone.utc)
+    miss = Attempt(user_id=uid, session_id=first.id, item_id=item.id, answer="A", correct=False,
+                   idempotency_key=timed.attempt_key(first.id, item.id), created=(now - timedelta(days=2)).isoformat())
+    again = Attempt(user_id=uid, session_id=later.id, item_id=item.id, answer="B" if later_correct else "C",
+                    correct=later_correct, first_exposure=False, idempotency_key=timed.attempt_key(later.id, item.id),
+                    created=(now - timedelta(days=1)).isoformat())
+    db.add_all([miss, again])
+    db.commit()
+    return miss, again
+
+
+def test_a_later_answer_on_a_pending_item_looks_the_same_right_or_wrong(clients, db):
+    bank(db)
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    x, y = db.scalars(select(Item).order_by(Item.id).limit(2)).all()
+    miss_x, right_x = two_module_attempts(db, uid, x, later_correct=True)
+    _, wrong_y = two_module_attempts(db, uid, y, later_correct=False)
+    a, b = (student.get(f"/api/attempts/{at.id}/review").json() for at in (right_x, wrong_y))
+    assert {k: v for k, v in a.items() if k != "attempt_id"} == {k: v for k, v in b.items() if k != "attempt_id"}
+    assert a == {"attempt_id": right_x.id, "correct": None, "revealed": False, "needs_cold_retry": True}
+    assert student.get(f"/api/attempts/{miss_x.id}/review").json()["correct"] is False  # only the original says wrong
+    assert timed.grade_hidden(db, right_x) and timed.grade_hidden(db, wrong_y) and not timed.grade_hidden(db, miss_x)
+
+
+def test_a_borrowed_key_prefix_is_not_a_timed_attempt(clients, db):
+    _, student = clients
+    item, _ = timed_miss(db, student)
+    shapes = []
+    for key, answer in (("timed-module:fake-1", right(item)), ("timed-module:fake-2", wrong(item))):
+        r = student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": key, "answer": answer,
+                                                "flags": {"aided": True}}).json()
+        shapes.append({k: v for k, v in r.items() if k != "attempt_id"})
+    assert shapes[0] == shapes[1] and shapes[0]["correct"] is None
+
+
+def test_hidden_grades_stay_hidden_from_diagnosis_and_session_summary(clients, db):
+    _, student = clients
+    item, row = timed_miss(db, student)
+    aided = student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "aided-diag-1",
+                                                "answer": right(item), "flags": {"aided": True}}).json()
+    r = student.post(f"/api/attempts/{aided['attempt_id']}/diagnose", json={"cold_retry_correct": None})
+    assert r.status_code == 409
+    assert student.post(f"/api/attempts/{row['attempt_id']}/diagnose", json={}).status_code == 200  # the miss itself
+    module_id = db.get(Attempt, row["attempt_id"]).session_id
+    assert student.get(f"/api/sessions/{module_id}/summary").status_code == 404
+
+
+def test_no_timed_session_ever_carries_a_cold_retry(clients, db):
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    item, row = timed_miss(db, student)
+    module_id = db.get(Attempt, row["attempt_id"]).session_id
+    r = student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "under-module",
+                                            "answer": right(item), "session_id": module_id})
+    assert r.status_code == 409 and "without session_id" in r.json()["detail"]
+    ended = student.post("/api/sessions", json={"purpose": "timed", "mode": "timed"}).json()["id"]
+    student.post(f"/api/sessions/{ended}/end", json={})
+    student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "under-ended",
+                                        "answer": right(item), "session_id": ended})
+    assert timed.awaiting_cold_retry(db, uid, item["id"])
+
+
+def test_guided_build_grades_an_expired_module_before_reading_due_tickets(clients, db, monkeypatch):
+    from datetime import date
+
+    from peak import session_plan
+    bank(db)
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    m = start(student)
+    target = m["items"][0]
+    origin = db.scalars(select(Item).where(Item.skill_id == target["skill_id"],
+                                           Item.id.not_in([it["id"] for it in m["items"]]))).first()
+    a = Attempt(user_id=uid, item_id=origin.id, answer="A", correct=False, idempotency_key="origin-due-1",
+                created=(datetime.now(timezone.utc) - timedelta(days=12)).isoformat())
+    db.add(a)
+    db.flush()
+    t = Ticket(user_id=uid, skill_id=target["skill_id"], origin_attempt_id=a.id, cause="content_gap",
+               state="TRANSFER_DUE", repaired_at=(date.today() - timedelta(days=9)).isoformat(),
+               next_due=date.today().isoformat())
+    db.add(t)
+    db.commit()
+    travel(monkeypatch, 35 * 60 + 31)  # she walked away; the blank module reopens the ticket once it is graded
+    plan = session_plan.build(db, uid, 45, date.today(), seed=2, section="math")
+    db.expire_all()
+    assert db.get(Ticket, t.id).state == "REOPENED"
+    assert not any(s.get("ticket_id") == t.id for s in plan["steps"])  # no proof for a ticket no longer due

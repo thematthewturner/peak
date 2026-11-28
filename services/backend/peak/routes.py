@@ -70,8 +70,8 @@ def create_attempt(body: AttemptIn, user=Depends(authenticate), db=Depends(get_d
         session = db.get(Session, body.session_id)
         if not session or session.user_id != user.id:
             raise HTTPException(404, "Session not found")
-        if timed_svc.is_module(session) and not timed_svc.submitted(session):
-            raise HTTPException(409, "A running timed module saves through /api/timed")
+        if timed_svc.is_module(session):  # nothing in a timed session counts as a cold retry: say so, don't ignore it
+            raise HTTPException(409, "Timed modules record through /api/timed; send a cold retry without session_id")
     try:
         attempt, created = svc.record_attempt(
             db, user_id=user.id, item=item, idempotency_key=body.idempotency_key, answer=body.answer,
@@ -131,6 +131,8 @@ def diagnose_attempt(attempt_id: str, body: DiagnoseIn, user=Depends(authenticat
     attempt = db.get(Attempt, attempt_id)
     if not attempt or attempt.user_id != user.id:
         raise HTTPException(404, "Attempt not found")
+    if timed_svc.grade_hidden(db, attempt):  # a diagnosis would tell a hidden right answer from a wrong one
+        raise HTTPException(409, "That result stays hidden until the cold retry.")
     d = tsvc.propose(db, attempt, db.get(Item, attempt.item_id), cold_retry_correct=body.cold_retry_correct,
                      requested_quantity_flag=body.requested_quantity_flag)
     db.commit()
@@ -537,6 +539,8 @@ def get_guided(session_id: str, user=Depends(authenticate), db=Depends(get_db)):
 @router.get("/sessions/{session_id}/summary")
 def guided_summary(session_id: str, user=Depends(authenticate), db=Depends(get_db)):
     s = _own_session(db, user, session_id)
+    if timed_svc.is_module(s):  # a module's summary is its review, which masks what must stay hidden
+        raise HTTPException(404, "Session not found")
     return session_plan.summary(db, user.id, s.id)
 
 

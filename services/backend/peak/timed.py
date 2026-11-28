@@ -705,7 +705,9 @@ def route_hint(correct: int, total: int) -> dict | None:
 
 
 def is_timed_attempt(a: Attempt) -> bool:
-    return a.idempotency_key.startswith("timed-module:")
+    """Written by a module's submit. Provenance is the exact server key (session + item), which no public route can
+    produce (their keys stop at 80 characters), not a prefix a client could borrow."""
+    return bool(a.session_id) and a.idempotency_key == attempt_key(a.session_id, a.item_id)
 
 
 def _is_cold_retry(x: Attempt) -> bool:
@@ -718,14 +720,11 @@ def _is_cold_retry(x: Attempt) -> bool:
 
 def _retry_times(db, user_id: str, item_ids) -> dict[str, list[str]]:
     rows = db.execute(select(Attempt, Session).outerjoin(Session, Session.id == Attempt.session_id).where(
-        Attempt.user_id == user_id, Attempt.item_id.in_(list(item_ids)),
-        Attempt.idempotency_key.not_like("timed-module:%"))).all()
+        Attempt.user_id == user_id, Attempt.item_id.in_(list(item_ids)))).all()
     out: dict[str, list[str]] = defaultdict(list)
     for x, sess in rows:
-        # An answer inside any other timed session is timed work, not a cold retry. (POST /api/attempts refuses a
-        # running module's session, so an attempt filed under a module came after its submit.)
-        if sess is not None and sess.mode == "timed" and not is_module(sess):
-            continue
+        if sess is not None and sess.mode == "timed":
+            continue  # anything filed under a timed session (a module or the older kind) is timed work, not a retry
         if _is_cold_retry(x):
             out[x.item_id].append(x.created)
     return out
@@ -736,23 +735,41 @@ def _retried(db, a: Attempt) -> bool:
     return any(c > a.created for c in _retry_times(db, a.user_id, [a.item_id]).get(a.item_id, []))
 
 
-def pending_retry_item_ids(db, user_id: str, item_ids=None) -> set[str]:
-    """Items with a timed miss that hasn't had its cold retry. Every review of such an item stays closed until then,
-    older attempts included (their count would otherwise satisfy items.review)."""
-    q = select(Attempt.item_id, Attempt.created).where(
-        Attempt.user_id == user_id, Attempt.idempotency_key.like("timed-module:%"), Attempt.correct.is_not(True))
+def pending_retries(db, user_id: str, item_ids=None) -> dict[str, str]:
+    """{item: its original miss} for items with a timed miss that hasn't had its cold retry. The original miss is the
+    earliest such attempt: the one result on the item that may show as wrong. Every other attempt on the item (older
+    history, a later module's answer, an aided or blank retry) stays closed whatever its grade until the retry."""
+    q = select(Attempt).where(Attempt.user_id == user_id, Attempt.idempotency_key.like("timed-module:%"),
+                              Attempt.correct.is_not(True))
     if item_ids is not None:
         q = q.where(Attempt.item_id.in_(list(item_ids)))
-    misses = db.execute(q).all()
+    misses = sorted((m for m in db.scalars(q) if is_timed_attempt(m)), key=lambda m: (m.created, m.id))
     if not misses:
-        return set()
+        return {}
     retries = _retry_times(db, user_id, {m.item_id for m in misses})
-    return {m.item_id for m in misses if not any(c > m.created for c in retries.get(m.item_id, []))}
+    out: dict[str, str] = {}
+    for m in misses:
+        if m.item_id not in out and not any(c > m.created for c in retries.get(m.item_id, [])):
+            out[m.item_id] = m.id
+    return out
+
+
+def pending_retry_item_ids(db, user_id: str, item_ids=None) -> set[str]:
+    return set(pending_retries(db, user_id, item_ids))
 
 
 def awaiting_cold_retry(db, user_id: str, item_id: str) -> bool:
     """A timed miss on this item hasn't had its cold retry yet, so its solution stays closed."""
-    return item_id in pending_retry_item_ids(db, user_id, [item_id])
+    return item_id in pending_retries(db, user_id, [item_id])
+
+
+def grade_hidden(db, a: Attempt) -> bool:
+    """This attempt's result is not hers to see yet: its item is in her running module, or a timed miss on it awaits
+    its cold retry and this isn't that original miss."""
+    if a.item_id in active_item_ids(db, a.user_id):
+        return True
+    original = pending_retries(db, a.user_id, [a.item_id]).get(a.item_id)
+    return original is not None and original != a.id
 
 
 def active_item_ids(db, user_id: str) -> set[str]:
@@ -772,7 +789,7 @@ def closed_item_ids(db, user_id: str) -> set[str]:
 
 
 def review_attempt(db, a: Attempt, item: Item, session: Session | None = None, *,
-                   hidden: set[str] | None = None, pending: set[str] | None = None) -> dict:
+                   hidden: set[str] | None = None, pending: dict[str, str] | None = None) -> dict:
     """The one reveal decision for any attempt (POST /api/attempts, GET /api/attempts/{id}/review, module reviews):
     nothing while a timed session runs or while the item sits in her running module; nothing for any attempt on an
     item whose timed miss awaits its cold retry; everything else per items.review."""
@@ -781,29 +798,30 @@ def review_attempt(db, a: Attempt, item: Item, session: Session | None = None, *
         return closed
     if item.id in (hidden if hidden is not None else active_item_ids(db, a.user_id)):
         return closed
-    if item.id in (pending if pending is not None else pending_retry_item_ids(db, a.user_id, [item.id])):
-        # Only the timed miss itself says "wrong"; any other attempt (an older one, an aided or blank retry) shows
-        # the same closed result whatever its grade, so it can't be used to test an answer.
-        miss = is_timed_attempt(a) and a.correct is not True
-        return {"attempt_id": a.id, "correct": False if miss else None, "revealed": False, "needs_cold_retry": True}
+    pending = pending if pending is not None else pending_retries(db, a.user_id, [item.id])
+    if item.id in pending:
+        # Only the original timed miss says "wrong"; every other attempt (older history, a later module's answer, an
+        # aided or blank retry) shows the same closed result whatever its grade, so none can be used to test an answer.
+        original = pending[item.id] == a.id
+        return {"attempt_id": a.id, "correct": False if original else None, "revealed": False, "needs_cold_retry": True}
     return item_svc.review(db, a, item, timed=False)
 
 
 def review(db, s: Session) -> dict:
-    """ModuleReview. Reveal state is live: a miss reveals once its own cold retry exists. A row is redacted (no
-    answer, counted as wrong) while its item is in her running module, or while a timed miss on it awaits its cold
-    retry and this row was right: a right answer would give the key away. Totals use the redacted values."""
+    """ModuleReview. Reveal state is live: a miss reveals once its own cold retry exists. A row is redacted (no answer,
+    counted as wrong) while its item is in her running module, or while a timed miss on it awaits its cold retry and this
+    row isn't that original miss, whatever its grade. Correct totals use the redacted values."""
     t = plan(s)
     sub = t["submit"]
     desmos = desmos_items(db, s)
     rows = _module_attempts(db, s)
     hidden = active_item_ids(db, s.user_id)
-    pending = pending_retry_item_ids(db, s.user_id, [item.id for _, _, item in rows])
+    pending = pending_retries(db, s.user_id, [item.id for _, _, item in rows])
     out, by_domain = [], {}
     for e, a, item in rows:
         flags = _obj(a.flags)
         rv = review_attempt(db, a, item, hidden=hidden, pending=pending)
-        redacted = item.id in hidden or (item.id in pending and a.correct is True)
+        redacted = item.id in hidden or (item.id in pending and pending[item.id] != a.id)  # whatever its grade
         elapsed = a.elapsed_ms or 0
         row = {
             "n": len(out) + 1, "item_id": item.id, "attempt_id": a.id, "skill_id": item.skill_id, "domain": e["domain"],
@@ -827,14 +845,15 @@ def review(db, s: Session) -> dict:
         # its first-try percentage would let the visible rows give the hidden ones away
         stamina = {**stamina, "message": "Some results here stay hidden while you work on those questions again."}
     return {
-        "module_id": s.id, "total": len(out), "answered": sum(1 for r in out if r["answer"] is not None),
+        # answered and blank come from what she submitted, which redaction hides but doesn't change
+        "module_id": s.id, "total": len(out), "answered": sum(1 for _, a, _ in rows if a.answer is not None),
         "correct": sum(1 for r in out if r["correct"]), "seconds_used": sub["seconds_used"],
         "by_domain": by_domain,
         "route_hint": route_hint(sum(1 for r, _ in fresh if r["correct"]), len(fresh)) if t["kind"] == "module" else None,
         "pacing": {
             "p50_s": _pct(secs, 0.5), "p90_s": _pct(secs, 0.9),
             "over_nudge": sum(1 for r in out if r["elapsed_ms"] > t["pace"]["nudge_s"] * 1000),
-            "blanks": sum(1 for r in out if r["answer"] is None),
+            "blanks": sum(1 for _, a, _ in rows if a.answer is None),
             # measured items only; 0.0 when none of the last quarter has a recorded time
             "last_quarter_s_per_item": round(sum(tail) / 1000 / len(tail), 1) if tail else 0.0,
         },
