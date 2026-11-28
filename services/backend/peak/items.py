@@ -43,6 +43,13 @@ def servable(item: Item, *, purpose: str) -> bool:
     return True
 
 
+def attempt_params(item: Item) -> dict:
+    """Template parameters for Attempt.params; {} for any other item."""
+    if item.origin != "template":
+        return {}
+    return json.loads(item.content or "{}").get("template", {}).get("params", {})
+
+
 def has_attempt(db, user_id: str, item_id: str) -> bool:
     return bool(db.scalar(select(func.count()).select_from(Attempt).where(Attempt.user_id == user_id, Attempt.item_id == item_id)))
 
@@ -98,6 +105,7 @@ def record_attempt(
         confidence=confidence,
         elapsed_ms=elapsed_ms,
         flags=json.dumps(flags or {}),
+        params=json.dumps(attempt_params(item)),
         idempotency_key=idempotency_key,
     )
     db.add(attempt)
@@ -116,13 +124,17 @@ def review(db, attempt: Attempt, item: Item, *, timed: bool) -> dict:
         return {"attempt_id": attempt.id, "correct": None, "revealed": False}
     if attempt.correct is not True and attempt_count(db, attempt.user_id, item.id) < 2:
         return {"attempt_id": attempt.id, "correct": False, "revealed": False, "needs_cold_retry": True}
-    return {
+    out = {
         "attempt_id": attempt.id,
         "correct": attempt.correct,
         "revealed": True,
         "key": json.loads(item.key or "[]"),
         "rationale": item.rationale,
     }
+    solutions = json.loads(item.content or "{}").get("solutions")
+    if solutions:  # template items: an Algebra and a Desmos path, one tagged "faster here" (PRD F13)
+        out["solutions"] = solutions
+    return out
 
 
 def next_item(db, user_id: str, *, skill_id: str | None = None, difficulty: str | None = None) -> Item | None:

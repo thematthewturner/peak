@@ -83,9 +83,12 @@ def choose_section(db, user_id: str, today: date) -> str:
 
 # ---- picking questions -----------------------------------------------------------------------
 def pick(db, user_id, *, section=None, skill_id=None, difficulty=None, exclude=(), avoid_families=()) -> Item | None:
+    """An unseen official item first; when the cell has none, a fresh template instance (PRD s8.1, F12).
+    A family in avoid_families (the original miss's) is skipped either way, so a family never closes its own ticket."""
     seen = select(Attempt.item_id).where(Attempt.user_id == user_id)
     q = (select(Item).join(Skill, Skill.id == Item.skill_id)
-         .where(Item.status == "verified", Item.benchmark_locked.is_(False), Item.id.not_in(seen)))
+         .where(Item.status == "verified", Item.benchmark_locked.is_(False), Item.id.not_in(seen),
+                Item.origin != "template"))  # template instances come in only through the fallback below
     if section:
         q = q.where(Skill.section == section)
     if skill_id:
@@ -99,6 +102,23 @@ def pick(db, user_id, *, section=None, skill_id=None, difficulty=None, exclude=(
             if item.family_id and item.family_id in avoid_families:
                 continue
             return item
+    return _template_fallback(db, user_id, section=section, skill_id=skill_id, difficulty=difficulty,
+                              exclude=exclude, avoid_families=avoid_families)
+
+
+def _template_fallback(db, user_id, *, section, skill_id, difficulty, exclude, avoid_families) -> Item | None:
+    if not skill_id:
+        return None
+    from .templates import template_supply
+
+    if section and (sk := db.get(Skill, skill_id)) and sk.section != section:
+        return None
+    order = [difficulty or "medium"] + [x for x in ("medium", "easy", "hard") if x != (difficulty or "medium")]
+    for d in order:
+        got = template_supply(db, user_id, skill_id=skill_id, difficulty=d, n=1, exclude=set(exclude),
+                              avoid_families=avoid_families)
+        if got:
+            return got[0]
     return None
 
 
