@@ -78,5 +78,5 @@ cd services/backend && uv run python -m peak.local add-parent matt
 
 ## Known limits
 
-- The Dock may show a Python icon while Peak runs; a fully bundled app is the next milestone.
+- The Dock shows Peak's icon and name while Peak runs.
 - The key check (`peak.keycheck`) works but needs an Anthropic key; see `docs/DATA.md`.
