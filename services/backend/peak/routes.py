@@ -87,8 +87,7 @@ def attempt_review(attempt_id: str, user=Depends(authenticate), db=Depends(get_d
     if not attempt or attempt.user_id != user.id:  # ownership: never reveal that it exists
         raise HTTPException(404, "Attempt not found")
     session = db.get(Session, attempt.session_id) if attempt.session_id else None
-    return svc.review(db, attempt, db.get(Item, attempt.item_id),
-                      timed=bool(session and session.mode == "timed" and session.ended is None))
+    return timed_svc.review_attempt(db, attempt, db.get(Item, attempt.item_id), session)
 
 
 @router.get("/attempts")
@@ -227,6 +226,8 @@ def end_session(session_id: str, body: EndIn, user=Depends(authenticate), db=Dep
     s = db.get(Session, session_id)
     if not s or s.user_id != user.id:
         raise HTTPException(404, "Session not found")
+    if timed_svc.is_module(s) and not timed_svc.submitted(s):  # ending a module is submitting it
+        raise HTTPException(409, "Submit the timed module to finish it")
     from .db import now
     s.ended, s.usefulness = s.ended or now(), body.usefulness
     db.commit()
@@ -243,6 +244,8 @@ def post_events(session_id: str, body: EventsIn, user=Depends(authenticate), db=
     s = db.get(Session, session_id)
     if not s or s.user_id != user.id:
         raise HTTPException(404, "Session not found")
+    if timed_svc.is_module(s):  # drafts and Desmos use go through /api/timed, which checks seq, clock and submit
+        raise HTTPException(409, "Timed modules save through /api/timed")
     have = set(db.scalars(select(Event.seq).where(Event.session_id == s.id)))
     stored = 0
     for e in body.events:
@@ -540,6 +543,8 @@ def study_item(item_id: str, body: StudyIn, user=Depends(authenticate), db=Depen
         raise HTTPException(404, "Item not found")
     if timed_svc.in_active_module(db, user.id, item.id):
         raise HTTPException(409, "That question is in your timed module. Answer it there.")
+    if timed_svc.awaiting_cold_retry(db, user.id, item.id):
+        raise HTTPException(409, "Retry this one cold first. The solution opens after that.")
     if body.session_id:
         _own_session(db, user, body.session_id)
     if not db.scalar(select(Attempt.id).where(Attempt.user_id == user.id, Attempt.idempotency_key == body.idempotency_key)):

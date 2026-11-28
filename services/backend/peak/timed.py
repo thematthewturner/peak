@@ -157,7 +157,8 @@ class _Assembler:
         ).all())
         rows = db.execute(
             select(Item, Skill.domain).join(Skill, Skill.id == Item.skill_id)
-            .where(Item.status == "verified", Item.benchmark_locked.is_(False), Skill.section == section)
+            .where(Item.status == "verified", Item.benchmark_locked.is_(False), Skill.section == section,
+                   Item.origin != "template")  # template variants come in only through template_supply
             .order_by(Item.id)
         ).all()
         self.unseen: dict[tuple, list[Item]] = defaultdict(list)
@@ -312,11 +313,21 @@ def _open_modules(db, user_id: str) -> list[Session]:
     return [s for s in rows if is_module(s) and not submitted(s)]
 
 
+def _finished(s: Session) -> bool:
+    sub = plan(s).get("submit") or {}
+    return bool(sub.get("tickets_applied")) and "stamina" in sub
+
+
 def settle(db, s: Session) -> Session:
-    """The next call after deadline + 30 s auto-submits."""
+    """The next call after deadline + 30 s auto-submits; a submit cut short finishes its ticket and stamina step."""
     if not submitted(s) and _now() > _parse(plan(s)["deadline_at"]) + timedelta(seconds=GRACE_S):
         submit(db, s, key="auto-submit", auto=True)
         s = db.get(Session, s.id)
+    elif submitted(s) and not _finished(s):
+        with _LOCK:
+            db.expire_all()
+            s = db.get(Session, s.id)
+            _finish(db, s)
     return s
 
 
@@ -341,9 +352,11 @@ def create(db, user_id: str, section: str, kind: str, size: int | None = None, *
         current = active(db, user_id)
         if current:
             raise TimedError({"message": "A timed module is already in progress", "active_id": current.id}, 409)
+        wanted = module_size(kind, section, size)
         picks = assemble(db, user_id, section, kind, size, seed=seed)
         if not picks:
             raise TimedError("No questions are ready for a timed set yet")
+        full = len(picks) == wanted
         spec = MODULES[Section(section)]
         caps = [cap_seconds(section, p["domain"], p["difficulty"]) for p in picks] if kind == "paced" else None
         if caps:
@@ -360,14 +373,17 @@ def create(db, user_id: str, section: str, kind: str, size: int | None = None, *
             "micro": f"Timed set · {n} questions",
             "paced": f"Paced set · {n} questions",
         }[kind]
+        if not full and kind in ("module", "hard_m2"):
+            label += f" · {n} of {wanted} questions"  # a short set: practice, but no full-module ladder credit
         start = _now()
         start = start.replace(microsecond=start.microsecond // 1000 * 1000)
         t = {
             "v": 1, "section": section, "kind": kind, "label": label, "seconds_total": seconds,
             "started_at": start.isoformat(), "deadline_at": (start + timedelta(seconds=seconds)).isoformat(),
             "per_item_cap_s": per_cap, "pace": {"target_s": target, "nudge_s": NUDGE_S[section]},
-            "stage_before": ladder_stage(db, user_id, section),
-            "items": [{"item_id": p["item"].id, "skill_id": p["item"].skill_id, "domain": p["domain"],
+            "stage_before": ladder_stage(db, user_id, section), "full": full,
+            "items": [{"item_id": p["item"].id, "version": p["item"].version, "skill_id": p["item"].skill_id,
+                       "domain": p["domain"],
                        "difficulty": p["difficulty"], "format": p["item"].format, "source": p["source"],
                        "seen_before": p["seen_before"], "cap_s": caps[i] if caps else None}
                       for i, p in enumerate(picks)],
@@ -381,12 +397,21 @@ def create(db, user_id: str, section: str, kind: str, size: int | None = None, *
         return s
 
 
+def _obj(text: str | None) -> dict:
+    try:
+        v = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
 def drafts(db, s: Session) -> tuple[dict, int]:
     """Merged drafts (the highest seq wins per item) and the last saved seq (0 before any save)."""
     rows = db.scalars(select(Event).where(Event.session_id == s.id, Event.kind == "responses").order_by(Event.seq)).all()
     merged: dict = {}
     for r in rows:
-        merged.update(json.loads(r.data or "{}").get("responses", {}))
+        got = _obj(r.data).get("responses")
+        merged.update({k: v for k, v in got.items() if isinstance(v, dict)} if isinstance(got, dict) else {})
     return merged, (rows[-1].seq if rows else 0)
 
 
@@ -422,7 +447,7 @@ def save(db, s: Session, seq: int, responses: dict[str, dict]) -> int:
 
 def desmos_items(db, s: Session) -> set[str]:
     rows = db.scalars(select(Event.data).where(Event.session_id == s.id, Event.kind == "desmos")).all()
-    return {json.loads(d or "{}").get("item_id") for d in rows}
+    return {_obj(d).get("item_id") for d in rows}
 
 
 def record_desmos(db, s: Session, item_id: str):
@@ -454,8 +479,14 @@ def _limit_s(t: dict, entry: dict) -> int:
     return entry.get("cap_s") or t["pace"]["target_s"]
 
 
+def _usable(item: Item | None, entry: dict) -> bool:
+    """Still verified and unlocked, and the same version she was shown (a re-import that changes the question or key
+    mid-module withdraws it rather than grading her answer against a different key)."""
+    return bool(item and item_svc.servable(item, purpose="timed") and item.version == entry.get("version", item.version))
+
+
 def _record(db, *, user_id: str, session_id: str, item: Item, answer: str | None, elapsed_ms: int,
-            flags: dict) -> Attempt:
+            flags: dict, at: datetime) -> Attempt:
     """items.record_attempt for a timed submit: same invariants (append-only, idempotent key, servable, first exposure),
     except an invalid numeric entry grades as wrong with its reason instead of raising."""
     key = attempt_key(session_id, item.id)
@@ -469,6 +500,7 @@ def _record(db, *, user_id: str, session_id: str, item: Item, answer: str | None
         user_id=user_id, session_id=session_id, item_id=item.id, item_version=item.version,
         first_exposure=not item_svc.has_attempt(db, user_id, item.id), answer=answer or None, correct=bool(correct),
         confidence=None, elapsed_ms=elapsed_ms, flags=json.dumps(flags), idempotency_key=key,
+        created=at.isoformat(timespec="microseconds"),
     )
     db.add(attempt)
     db.flush()
@@ -486,11 +518,12 @@ def submit(db, s: Session, *, key: str, auto: bool = False) -> dict:
             desmos = desmos_items(db, s)
             at = _now()
             started, deadline = _parse(t["started_at"]), _parse(t["deadline_at"])
-            used = max(0, min(t["seconds_total"], round((min(at, deadline) - started).total_seconds())))
+            effective = min(at, deadline)  # an auto-submit days later still dates the work to the module
+            used = max(0, min(t["seconds_total"], round((effective - started).total_seconds())))
             for e in t["items"]:
                 item = db.get(Item, e["item_id"])
-                if not item or not item_svc.servable(item, purpose="timed"):
-                    continue  # pulled or locked mid-module: not graded
+                if not _usable(item, e):
+                    continue  # pulled, locked or changed mid-module: not graded
                 r = responses.get(item.id) or {}
                 answer = r.get("answer")
                 answer = answer.strip() if isinstance(answer, str) and answer.strip() else None
@@ -499,12 +532,14 @@ def submit(db, s: Session, *, key: str, auto: bool = False) -> dict:
                     "timed": True, "kind": t["kind"], "module_id": s.id, "flagged": bool(r.get("flagged")),
                     "eliminated": list(r.get("eliminated") or []), "answer_changes": int(r.get("changes") or 0),
                     "desmos_used": item.id in desmos, "seen_before": bool(e["seen_before"]),
-                    "mixed_unlabeled": True, "under_pace": elapsed <= _limit_s(t, e) * 1000,
+                    "mixed_unlabeled": True, "under_pace": 0 < elapsed <= _limit_s(t, e) * 1000,  # 0 = not measured
                 }
-                _record(db, user_id=s.user_id, session_id=s.id, item=item, answer=answer, elapsed_ms=elapsed, flags=flags)
-            t["submit"] = {"key": key, "at": at.isoformat(), "auto": auto, "seconds_used": used}
+                _record(db, user_id=s.user_id, session_id=s.id, item=item, answer=answer, elapsed_ms=elapsed,
+                        flags=flags, at=effective)
+            t["submit"] = {"key": key, "at": at.isoformat(), "effective_at": effective.isoformat(), "auto": auto,
+                           "seconds_used": used}
             _write(s, t)
-            s.ended = s.ended or db_now()
+            s.ended = s.ended or effective.isoformat(timespec="microseconds")
             try:
                 db.commit()
             except IntegrityError:
@@ -583,16 +618,57 @@ def route_hint(correct: int, total: int) -> dict | None:
     return {"label": label + ". The real cutoff isn't published.", "estimate": True}
 
 
+def is_timed_attempt(a: Attempt) -> bool:
+    return a.idempotency_key.startswith("timed-module:")
+
+
+def _retried(db, a: Attempt) -> bool:
+    """A later answered attempt on the same item: the cold retry that unlocks a timed miss. Earlier history on a
+    seen-before item doesn't count, and a worked-example view (correct=None) isn't a retry."""
+    return bool(db.scalar(select(Attempt.id).where(
+        Attempt.user_id == a.user_id, Attempt.item_id == a.item_id, Attempt.id != a.id,
+        Attempt.created > a.created, Attempt.correct.is_not(None)).limit(1)))
+
+
+def active_item_ids(db, user_id: str) -> set[str]:
+    s = active(db, user_id)
+    return {e["item_id"] for e in plan(s)["items"]} if s else set()
+
+
+def review_attempt(db, a: Attempt, item: Item, session: Session | None = None, *,
+                   hidden: set[str] | None = None) -> dict:
+    """The one reveal decision for any attempt (GET /api/attempts/{id}/review and module reviews):
+    nothing while a timed session runs or while the item sits in her running module; a timed miss only after its own
+    later cold retry; everything else per items.review."""
+    closed = {"attempt_id": a.id, "correct": None, "revealed": False}
+    if session is not None and session.mode == "timed" and session.ended is None:
+        return closed
+    if item.id in (hidden if hidden is not None else active_item_ids(db, a.user_id)):
+        return closed
+    if is_timed_attempt(a) and a.correct is not True and not _retried(db, a):
+        return {"attempt_id": a.id, "correct": False, "revealed": False, "needs_cold_retry": True}
+    return item_svc.review(db, a, item, timed=False)
+
+
+def awaiting_cold_retry(db, user_id: str, item_id: str) -> bool:
+    """A timed miss on this item hasn't had its cold retry yet, so its solution stays closed."""
+    misses = db.scalars(select(Attempt).where(Attempt.user_id == user_id, Attempt.item_id == item_id,
+                                              Attempt.idempotency_key.like("timed-module:%"),
+                                              Attempt.correct.is_not(True))).all()
+    return any(not _retried(db, a) for a in misses)
+
+
 def review(db, s: Session) -> dict:
-    """ModuleReview. Reveal state is live: a miss reveals once its cold retry exists (items.review)."""
+    """ModuleReview. Reveal state is live: a miss reveals once its own cold retry exists."""
     t = plan(s)
     sub = t["submit"]
     desmos = desmos_items(db, s)
     rows = _module_attempts(db, s)
+    hidden = active_item_ids(db, s.user_id)
     out, by_domain = [], {}
     for e, a, item in rows:
         flags = json.loads(a.flags or "{}")
-        rv = item_svc.review(db, a, item, timed=False)
+        rv = review_attempt(db, a, item, hidden=hidden)
         elapsed = a.elapsed_ms or 0
         row = {
             "n": len(out) + 1, "item_id": item.id, "attempt_id": a.id, "skill_id": item.skill_id, "domain": e["domain"],
@@ -634,7 +710,7 @@ def view(db, s: Session) -> dict:
     items = []
     for e in t["items"]:
         it = found.get(e["item_id"])
-        if it and item_svc.servable(it, purpose="timed"):
+        if _usable(it, e):
             items.append({**item_svc.student_safe(it), "seen_before": bool(e["seen_before"]), "cap_s": e.get("cap_s")})
     responses, seq = drafts(db, s)
     done = submitted(s)
@@ -664,8 +740,8 @@ def _groups(db, user_id: str, section: str) -> dict[int, list[tuple[str, int, in
             continue
         s = sessions.get(sid) if sid else None
         if s and s.purpose == "timed":
-            if not is_module(s) or not submitted(s) or not f.get("timed"):
-                continue  # an old-style timed session, one still running, or a later retry filed under it
+            if not is_module(s) or not submitted(s) or not f.get("timed") or not plan(s).get("full"):
+                continue  # old-style, still running, a later retry filed under it, or a short set
             key, when = (KIND_STAGE[plan(s)["kind"]], s.id), s.started
         elif s and s.mode == "timed":
             continue
@@ -684,23 +760,29 @@ def _groups(db, user_id: str, section: str) -> dict[int, list[tuple[str, int, in
     return out
 
 
-def _promoted(groups: list[tuple[str, int, int]]) -> bool:
-    """Two consecutive sessions at the stage with pooled fresh accuracy of 80% or better. Once earned, it stays."""
-    return any((a[1] + b[1]) / (a[2] + b[2]) >= PROMOTE_ACCURACY for a, b in zip(groups, groups[1:]))
+def _walk(groups: dict[int, list[tuple[str, int, int]]]) -> tuple[int, list[tuple[str, int, int]]]:
+    """Replay her history in order. Only sessions at her current stage count toward it; two in a row with pooled
+    fresh accuracy of 80% or better move her up. She can practice any stage, but that never skips a rung.
+    Returns (stage, the counted sessions at that stage)."""
+    stage, window = 1, []
+    for when, st, c, n in sorted((g[0], st, g[1], g[2]) for st, gs in groups.items() for g in gs):
+        if stage == 6:
+            break
+        if st != stage:
+            continue
+        window.append((when, c, n))
+        last = window[-PROMOTE_SESSIONS:]
+        if len(last) == PROMOTE_SESSIONS and sum(g[1] for g in last) / sum(g[2] for g in last) >= PROMOTE_ACCURACY:
+            stage, window = stage + 1, []
+    return stage, window
 
 
-def ladder_stage(db, user_id: str, section: str, groups=None) -> int:
-    groups = groups if groups is not None else _groups(db, user_id, section)
-    stage = 1
-    for s in range(1, 6):
-        if _promoted(groups.get(s, [])):
-            stage = max(stage, s + 1)  # she can pick any stage; proving a higher one counts
-    return stage
+def ladder_stage(db, user_id: str, section: str) -> int:
+    return _walk(_groups(db, user_id, section))[0]
 
 
 def stage_view(db, user_id: str, section: str) -> dict:
-    groups = _groups(db, user_id, section)
-    stage = ladder_stage(db, user_id, section, groups)
+    stage, here = _walk(_groups(db, user_id, section))
     name, detail, recommended = STAGES[stage]
     if stage == 6:
         count = db.scalar(select(func.count()).select_from(Benchmark).where(
@@ -708,7 +790,6 @@ def stage_view(db, user_id: str, section: str) -> dict:
             (Benchmark.math_score if section == "math" else Benchmark.rw_score).is_not(None))) or 0
         recent, rule = None, "Top of the ladder. Keep logging full Bluebook tests in Progress."
     else:
-        here = groups.get(stage, [])
         count = len(here)
         last = here[-PROMOTE_SESSIONS:]
         recent = round(sum(g[1] for g in last) / sum(g[2] for g in last), 3) if last else None

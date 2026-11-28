@@ -508,7 +508,7 @@ def test_stage_six_counts_bluebook_tests(clients, db, monkeypatch):
     seed_skills(db)
     _, student = clients
     uid = student.get("/api/me").json()["id"]
-    monkeypatch.setattr(timed, "ladder_stage", lambda db_, uid_, section, groups=None: 6)
+    monkeypatch.setattr(timed, "_walk", lambda groups: (6, []))
     db.add(Benchmark(user_id=uid, series="bluebook_clean", taken_on="2027-01-10", math_score=650, rw_score=600))
     db.add(Benchmark(user_id=uid, series="psat", taken_on="2026-10-10", math_score=620, rw_score=500))
     db.commit()
@@ -519,7 +519,24 @@ def test_stage_six_counts_bluebook_tests(clients, db, monkeypatch):
 
 def test_ladder_promotion_rule_unit():
     g = [("2027-01-01", 10, 10), ("2027-01-02", 5, 10), ("2027-01-03", 8, 10), ("2027-01-04", 9, 10)]
-    assert not timed._promoted(g[:3]) and timed._promoted(g) and not timed._promoted(g[:1])
+    assert timed._walk({1: g[:3]}) == (1, g[:3]) and timed._walk({1: g})[0] == 2 and timed._walk({1: g[:1]})[0] == 1
+    # practicing a higher stage never skips a rung, and only sessions after reaching a stage count there
+    early = [("2027-01-01", 10, 10), ("2027-01-02", 10, 10)]
+    assert timed._walk({5: early})[0] == 1
+    assert timed._walk({1: [("2027-01-03", 9, 10), ("2027-01-04", 9, 10)], 2: early}) == (2, [])
+    up = timed._walk({1: [("2027-01-01", 9, 10), ("2027-01-02", 9, 10)], 2: [("2027-01-03", 10, 10)]})
+    assert up == (2, [("2027-01-03", 10, 10)])
+
+
+def test_practicing_a_higher_stage_never_skips_a_rung(clients, db):
+    bank(db, per_cell=4)
+    _, student = clients
+    for i in range(2):
+        m = start(student, kind="hard_m2")
+        student.put(f"/api/timed/modules/{m['id']}/responses", json={"seq": 1, "responses": answers(m, right)})
+        assert submit(student, m, f"submit-h{i}")["correct"] == 22
+    lad = student.get("/api/timed/ladder").json()["math"]
+    assert lad["stage"] == 1 and lad["sessions_at_stage"] == 0
 
 
 def test_blueprint_cells_sum_to_the_module():
@@ -557,3 +574,169 @@ def test_requires_login(db):
     with TestClient(app) as anon:
         assert anon.get("/api/timed/ladder").status_code == 401
         assert anon.get("/api/timed/modules/active").status_code == 401
+
+
+# ---- reveal and integrity edges ---------------------------------------------------------------------
+def seen_module(db, student, answer="A", retried=True):
+    """A Math module whose algebra cells must reuse items she has answered before (one prior attempt each,
+    plus a cold retry when `retried`)."""
+    bank(db, per_cell=1, domains=MATH)
+    uid = student.get("/api/me").json()["id"]
+    alg = db.scalars(select(Item).where(Item.skill_id.like("algebra.%")).order_by(Item.id)).all()
+    old = {}
+    for i, item in enumerate(alg[:12]):
+        a = Attempt(user_id=uid, item_id=item.id, answer=answer, correct=answer == "B", idempotency_key=f"old-{i}",
+                    created=(datetime.now(timezone.utc) - timedelta(days=20 - i)).isoformat())
+        db.add(a)
+        if retried:
+            db.add(Attempt(user_id=uid, item_id=item.id, answer="B", correct=True, first_exposure=False,
+                           idempotency_key=f"old-r{i}",
+                           created=(datetime.now(timezone.utc) - timedelta(days=19 - i)).isoformat()))
+        db.flush()
+        old[item.id] = a.id
+    db.commit()
+    m = start(student)
+    reused = [it for it in m["items"] if it["seen_before"]]
+    assert reused
+    return m, reused, old
+
+
+def test_history_stays_closed_while_its_item_is_in_the_running_module(clients, db):
+    _, student = clients
+    m, reused, old = seen_module(db, student, answer="B")
+    item = reused[0]
+    r = student.get(f"/api/attempts/{old[item['id']]}/review").json()
+    assert r["revealed"] is False and "key" not in r
+    submit(student, m)
+    assert student.get(f"/api/attempts/{old[item['id']]}/review").json()["revealed"] is True
+
+
+def test_seen_before_miss_still_needs_its_own_cold_retry(clients, db):
+    _, student = clients
+    m, reused, _ = seen_module(db, student, answer="A", retried=True)  # missed before, retried, key already seen
+    item = reused[0]
+    student.put(f"/api/timed/modules/{m['id']}/responses", json={"seq": 1, "responses": {item["id"]: {"answer": wrong(item)}}})
+    row = next(r for r in submit(student, m)["items"] if r["item_id"] == item["id"])
+    assert row["revealed"] is False and "key" not in row
+    assert student.get(f"/api/attempts/{row['attempt_id']}/review").json()["revealed"] is False
+    student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "cold-0101", "answer": right(item)})
+    assert student.get(f"/api/attempts/{row['attempt_id']}/review").json()["revealed"] is True
+
+
+def test_previous_module_review_hides_an_item_reused_by_the_running_one(clients, db, monkeypatch):
+    bank(db, per_cell=1, domains=MATH)
+    _, student = clients
+    first = start(student)
+    student.put(f"/api/timed/modules/{first['id']}/responses", json={"seq": 1, "responses": answers(first, right)})
+    submit(student, first)
+    # the second module has to reuse the first one's items
+    second = start(student)
+    shared = {it["id"] for it in second["items"]} & {it["id"] for it in first["items"]}
+    assert shared
+    rows = student.get(f"/api/timed/modules/{first['id']}").json()["review"]["items"]
+    assert all(r["revealed"] is False and "key" not in r for r in rows if r["item_id"] in shared)
+
+
+def test_worked_example_waits_for_the_cold_retry_of_a_timed_miss(clients, db):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    item = m["items"][0]
+    student.put(f"/api/timed/modules/{m['id']}/responses", json={"seq": 1, "responses": {item["id"]: {"answer": wrong(item)}}})
+    submit(student, m)
+    r = student.post(f"/api/items/{item['id']}/study", json={"idempotency_key": "study-0909"})
+    assert r.status_code == 409 and "cold" in r.json()["detail"]
+    student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "cold-0909", "answer": wrong(item)})
+    assert student.post(f"/api/items/{item['id']}/study", json={"idempotency_key": "study-0910"}).status_code == 200
+
+
+def test_generic_session_routes_cannot_touch_a_running_module(clients, db):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    ev = student.post(f"/api/sessions/{m['id']}/events", json={"events": [{"seq": 1, "kind": "responses", "data": {}}]})
+    assert ev.status_code == 409
+    assert student.post(f"/api/sessions/{m['id']}/end", json={"usefulness": 3}).status_code == 409
+    assert student.get("/api/timed/modules/active").json()["id"] == m["id"]
+    submit(student, m)
+    assert student.post(f"/api/sessions/{m['id']}/end", json={"usefulness": 4}).status_code == 200
+
+
+def test_an_item_changed_mid_module_is_withdrawn_not_misgraded(clients, db):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    item = m["items"][0]
+    student.put(f"/api/timed/modules/{m['id']}/responses", json={"seq": 1, "responses": {item["id"]: {"answer": right(item)}}})
+    row = db.get(Item, item["id"])
+    row.key, row.version = '["C"]', row.version + 1  # a re-import replaced the question
+    db.commit()
+    assert item["id"] not in {it["id"] for it in student.get(f"/api/timed/modules/{m['id']}").json()["items"]}
+    review = submit(student, m)
+    assert review["total"] == 21 and item["id"] not in {r["item_id"] for r in review["items"]}
+    assert not db.scalar(select(Attempt).where(Attempt.item_id == item["id"]))
+
+
+def test_unmeasured_time_is_never_under_or_over_pace(clients, db):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    a, b = m["items"][:2]
+    student.put(f"/api/timed/modules/{m['id']}/responses", json={"seq": 1, "responses": {
+        a["id"]: {"answer": right(a)}, b["id"]: {"answer": right(b), "elapsed_ms": 20_000}}})
+    rows = {r["item_id"]: r for r in submit(student, m)["items"]}
+    flags = {i: json.loads(db.get(Attempt, rows[i]["attempt_id"]).flags) for i in (a["id"], b["id"])}
+    assert flags[a["id"]]["under_pace"] is False and rows[a["id"]]["over_pace"] is False
+    assert flags[b["id"]]["under_pace"] is True
+
+
+def test_late_auto_submit_dates_the_work_to_the_deadline(clients, db, monkeypatch):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    travel(monkeypatch, 3 * 86400)  # she comes back three days later
+    got = student.get(f"/api/timed/modules/{m['id']}").json()
+    assert got["submitted"] is True
+    deadline = datetime.fromisoformat(m["deadline_at"].replace("Z", "+00:00"))
+    for r in got["review"]["items"]:
+        assert abs((datetime.fromisoformat(db.get(Attempt, r["attempt_id"]).created) - deadline).total_seconds()) < 1
+
+
+def test_an_interrupted_submit_finishes_on_the_next_load(clients, db):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    submit(student, m)
+    s = db.get(Session, m["id"])
+    p = json.loads(s.plan)
+    del p["timed"]["submit"]["stamina"]
+    p["timed"]["submit"]["tickets_applied"] = False
+    s.plan = json.dumps(p)
+    db.commit()
+    student.get(f"/api/timed/modules/{m['id']}")
+    db.expire_all()
+    sub = json.loads(db.get(Session, m["id"]).plan)["timed"]["submit"]
+    assert sub["tickets_applied"] is True and sub["stamina"]["stage_before"] == 1
+
+
+def test_short_set_is_labeled_and_earns_no_full_module_credit(clients, db):
+    bank(db, per_cell=4, domains=["advanced_math", "problem_solving_data_analysis", "geometry_trigonometry"])
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    m = start(student)
+    assert m["label"] == "Math · Module 1 of 2 · 14 of 22 questions"
+    student.put(f"/api/timed/modules/{m['id']}/responses", json={"seq": 1, "responses": answers(m, right)})
+    submit(student, m)
+    assert 4 not in timed._groups(db, uid, "math")
+
+
+def test_persisted_template_items_wait_for_the_template_tier(clients, db):
+    bank(db)
+    for n in range(40):
+        db.add(Item(origin="template", source_ref=f"tpl:lin:{n}", skill_id=skill_id("algebra", "Linear functions"),
+                    family_id="tpl:lin", difficulty=["easy", "medium", "hard"][n % 3], format="mc", status="verified",
+                    content=json.dumps({"stem": "t", "choices": CHOICES}), key='["B"]'))
+    db.commit()
+    _, student = clients
+    m = start(student)
+    assert all(db.get(Item, it["id"]).origin == "official" for it in m["items"])
