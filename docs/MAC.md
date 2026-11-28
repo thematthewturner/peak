@@ -71,6 +71,6 @@ cd services/backend && uv run python -m peak.local add-parent matt
 
 ## Known v1 limits
 
-- The Dock may show a Python icon while Peak runs; a fully bundled app is the next milestone.
+- The Dock shows Peak's icon and name while Peak runs.
 - Timed mode (the Bluebook-style runner) is not in v1. It ships before May 15, 2027.
 - The key check (`peak.keycheck`) works but needs an Anthropic key; see `docs/DATA.md`.
