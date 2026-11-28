@@ -17,6 +17,7 @@ from . import config, logs
 from .auth import DUMMY_HASH, authenticate, create_login, digest, passwords, slide_session
 from .db import Heartbeat, Job, Login, SessionLocal, Throttle, User, get_db, now
 from .routes import router
+from .timed_routes import router as timed_router
 
 
 @asynccontextmanager
@@ -32,6 +33,7 @@ async def lifespan(app):
 
 app = FastAPI(title="Peak", lifespan=lifespan)
 app.include_router(router)
+app.include_router(timed_router)
 
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
