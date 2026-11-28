@@ -12,8 +12,9 @@ const ICON: Record<string, React.ReactNode> = {
   fixes: <path d="M2.5 17 8 7l3 5 2.5-3.5L17.5 17h-15ZM8 7V3l3 1.3L8 5.6" />,
   cards: <><rect x="3" y="5.5" width="11" height="11" rx="2" /><path d="M6.5 3.5h8a2 2 0 0 1 2 2v8" /></>,
   progress: <path d="M2.5 16.5h15M3.5 13l4-4 3 2.5 6-6.5" />,
+  timed: <><circle cx="10" cy="11" r="6.5" /><path d="M10 7.8V11l2.2 1.4M8.2 2.6h3.6" /></>,
 };
-const PLACES = [["today", "Today"], ["practice", "Practice"], ["fixes", "Fixes"], ["cards", "Cards"], ["progress", "Progress"]] as const;
+const PLACES = [["today", "Today"], ["practice", "Practice"], ["fixes", "Fixes"], ["cards", "Cards"], ["progress", "Progress"], ["timed", "Timed"]] as const;
 
 export default function Shell({ me, api, children, onKey }: {
   me: Me | null; api: Api; children: React.ReactNode; onKey?: (e: KeyboardEvent) => void;
@@ -34,7 +35,7 @@ export default function Shell({ me, api, children, onKey }: {
   useLayoutEffect(() => { keyRef.current = onKey; });
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.metaKey && /^[1-5]$/.test(e.key)) {
+      if (e.metaKey && /^[1-6]$/.test(e.key)) {
         e.preventDefault();
         router.push(`/${PLACES[Number(e.key) - 1][0]}/`);
         return;
@@ -61,8 +62,8 @@ export default function Shell({ me, api, children, onKey }: {
         <div className="brand"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M2 16.5 8 6l3.5 6 2-3 4.5 7.5H2Z" /></svg>Peak</div>
         <nav className="nav" aria-label="Peak">
           {PLACES.map(([key, label]) => (
-            <Link key={key} href={`/${key}/`} aria-current={path === `/${key}` ? "page" : undefined}>
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6">{ICON[key]}</svg>
+            <Link key={key} href={`/${key}/`} aria-current={path === `/${key}` || (key === "timed" && path.startsWith("/timed/")) ? "page" : undefined}>
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">{ICON[key]}</svg>
               {label}
               {key === "fixes" && counts.fixes ? <span className="count">{counts.fixes}</span> : null}
               {key === "cards" && counts.cards ? <span className="count">{counts.cards}</span> : null}

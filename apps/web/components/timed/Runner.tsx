@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties } from "react";
-import { Html } from "@/components/Solved";
+import { Html, ItemFigures } from "@/components/Solved";
 import type { Api } from "@/lib/api";
 import type { SaveBody } from "@/lib/timed/buffer";
 import { remainingSeconds } from "@/lib/timed/clock";
@@ -335,11 +335,7 @@ export default function Runner({ module, initialState, api }: {
                     <div className="tr-stem">
                       {!split && <Html html={item.passage} className="tr-passage tr-content" />}
                       <Html html={item.stem} className="tr-stem__text tr-content" />
-                      {item.figures.map((figure, index) => figure.trimStart().startsWith("<")
-                        ? <Html key={index} html={figure} className="tr-figure tr-content" />
-                        // Figure sources are bank assets with their own dimensions.
-                        // eslint-disable-next-line @next/next/no-img-element
-                        : <div key={index} className="tr-figure"><img src={figure} alt={`Figure ${index + 1}`} /></div>)}
+                      <ItemFigures figures={item.figures} className="tr-figure tr-content" />
                     </div>
                     {item.format === "mc"
                       ? <Choices key={item.id} choices={item.choices} response={response} eliminator={state.eliminator}

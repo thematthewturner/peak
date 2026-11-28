@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import PaceRing from "@/components/PaceRing";
-import Solved, { Html } from "@/components/Solved";
+import Solved, { Html, ItemFigures } from "@/components/Solved";
 import type { Api } from "@/lib/api";
 import { ASK, CATEGORY, paceSeconds, WHY, type Tip } from "@/lib/coach";
 import { validateEntry } from "@/lib/entry";
@@ -16,6 +16,11 @@ const CONF = [["sure", "S", "ure"], ["unsure", "U", "nsure"], ["guess", "G", "ue
 const LETTERS = ["A", "B", "C", "D"];
 
 export type Outcome = { correct: boolean | null; sureWrong: boolean; fixSaved: boolean };
+type ColdRetry = {
+  attemptId: string;
+  answer: string | null;
+  reveal: () => Promise<Pick<AttemptResult, "key" | "rationale">>;
+};
 
 function friendly(reasons: string[], recheck: boolean): string {
   const say: [RegExp, string][] = [
@@ -33,17 +38,21 @@ function friendly(reasons: string[], recheck: boolean): string {
 }
 
 export default function QuestionCard({
-  api, item, tax, sessionId, flags, section, skillName, tip, reason, ruleHint, onDone, onSimilar, onKeyRef,
+  api, item, tax, sessionId, flags, section, skillName, tip, reason, ruleHint, onDone, onSimilar, onKeyRef, coldRetry,
 }: {
   api: Api; item: Item; tax: Taxonomy | null; sessionId?: string; flags?: Record<string, unknown>;
   section?: string; skillName?: string; tip?: Tip | null; reason?: string; ruleHint?: string | null;
   onDone: (o: Outcome) => void; onSimilar?: () => void;
   onKeyRef: { current: ((e: KeyboardEvent) => void) | null };
+  coldRetry?: ColdRetry;
 }) {
-  const [phase, setPhase] = useState<Phase>("answer");
+  const [phase, setPhase] = useState<Phase>(coldRetry ? "retry" : "answer");
   const [answer, setAnswer] = useState("");
   const [conf, setConf] = useState("");
-  const [first, setFirst] = useState<{ answer: string; result: AttemptResult } | null>(null);
+  const [first, setFirst] = useState<{ answer: string | null; result: AttemptResult } | null>(() => coldRetry ? {
+    answer: coldRetry.answer,
+    result: { created: false, attempt_id: coldRetry.attemptId, correct: false, revealed: false },
+  } : null);
   const [result, setResult] = useState<AttemptResult | null>(null);
   const [diag, setDiag] = useState<Diagnosis | null>(null);
   const [cause, setCause] = useState("");
@@ -68,19 +77,22 @@ export default function QuestionCard({
   }, [item, answer]);
 
   const missed = first !== null && first.result.correct !== true;
+  const retryRecorded = !!coldRetry && phase === "retry" && result !== null;
+  const retryLocked = !!coldRetry && (busy || retryRecorded);
   const patterns: MicroSkill[] = (tax?.micro_skills ?? []).filter((m) => m.cause === cause);
   const canSave = !!cause && (!NEEDS_PATTERN.has(cause) || !!micro);
   const category = CATEGORY.find(([k]) => k === cause);
 
   const submit = useCallback(async (skip = false) => {
-    if (busy) return;
+    if (busy || (coldRetry && skip)) return;
     if (phase === "answer" && (!answer || !conf || entryError)) return;
     if (phase === "retry" && !skip && (!answer || entryError)) return;
     setBusy(true); setError("");
     try {
-      const r = await api<AttemptResult>("/attempts", "POST", {
-        item_id: item.id, idempotency_key: crypto.randomUUID(), answer: skip ? null : answer, session_id: sessionId ?? null,
-        confidence: phase === "answer" ? conf : null, elapsed_ms: Date.now() - started,
+      const r = (retryRecorded ? result : null) ?? await api<AttemptResult>("/attempts", "POST", {
+        item_id: item.id, idempotency_key: coldRetry ? `timed-retry:${coldRetry.attemptId}` : crypto.randomUUID(),
+        answer: skip ? null : coldRetry ? answer.trim() : answer, session_id: sessionId ?? null,
+        confidence: phase === "answer" ? conf : null, elapsed_ms: Math.min(Date.now() - started, 3_600_000),
         flags: { ...(flags ?? {}), ...(assisted ? { aided: true } : {}), ...(phase === "retry" ? { cold_retry: true } : {}) },
       });
       if (phase === "answer") {
@@ -88,8 +100,9 @@ export default function QuestionCard({
         if (r.revealed) { setResult(r); setPhase("reveal"); }
         else { setPhase("retry"); setAnswer(""); }
       } else {
-        setResult(r);
+        if (coldRetry) setResult({ created: r.created, attempt_id: r.attempt_id, correct: r.correct, revealed: false });
         const d = await api<Diagnosis>(`/attempts/${first!.result.attempt_id}/diagnose`, "POST", { cold_retry_correct: r.correct === true });
+        setResult(coldRetry ? { ...r, ...await coldRetry.reveal(), revealed: true } : r);
         setDiag(d);
         const c = d.cause === "tool_misuse" ? "setup_method" : d.cause === "entry" ? "execution" : d.cause ?? "content_gap";
         setCause(c);
@@ -98,7 +111,7 @@ export default function QuestionCard({
     } catch (e) {
       setError(e instanceof Error ? e.message : "That didn't go through. Try again.");
     } finally { setBusy(false); }
-  }, [api, item.id, busy, phase, answer, conf, entryError, started, first, sessionId, flags, assisted]);
+  }, [api, item.id, busy, phase, answer, conf, entryError, started, first, sessionId, flags, assisted, coldRetry, retryRecorded, result]);
 
   const save = useCallback(async () => {
     if (!first || !canSave || busy) return;
@@ -137,7 +150,7 @@ export default function QuestionCard({
     const tag = (e.target as HTMLElement)?.tagName;
     const typing = tag === "INPUT" || tag === "TEXTAREA";
     const k = e.key.toLowerCase();
-    if (!typing && item.format === "mc" && (phase === "answer" || phase === "retry") && LETTERS.includes(k.toUpperCase()) && k.length === 1) {
+    if (!typing && !retryLocked && item.format === "mc" && (phase === "answer" || phase === "retry") && LETTERS.includes(k.toUpperCase()) && k.length === 1) {
       const L = k.toUpperCase();
       if (!(phase === "retry" && first?.answer === L) && item.choices?.[L] !== undefined) setAnswer(L);
       e.preventDefault(); return;
@@ -160,7 +173,7 @@ export default function QuestionCard({
     if (phase === "retry" && first?.answer === L) cls += " first-miss dim";
     if (revealed) cls += key.includes(L) ? " right" : first?.answer === L ? " first-miss yours" : " dim";
     return (
-      <button key={L} className={cls} aria-pressed={!revealed && answer === L} disabled={revealed || (phase === "retry" && first?.answer === L)} onClick={() => setAnswer(L)}>
+      <button key={L} className={cls} aria-pressed={!revealed && answer === L} disabled={revealed || retryLocked || (phase === "retry" && first?.answer === L)} onClick={() => setAnswer(L)}>
         <span className="L">{L}</span><Html html={html} />
         {revealed && first?.answer === L && !key.includes(L) && <span className="tag">Your answer</span>}
         {revealed && key.includes(L) && <span className="tag ok">Correct</span>}
@@ -171,16 +184,17 @@ export default function QuestionCard({
   const question = (
     <div className="q-col">
       <Html html={item.stem} className="stem" />
+      {coldRetry && <ItemFigures figures={item.figures} />}
       {item.format === "mc" && item.choices ? (
         <div className="choices" role="group" aria-label="Answer choices">{Object.entries(item.choices).map(([L, h]) => choice(L, h))}</div>
       ) : (phase === "answer" || phase === "retry") ? (
         <label className="numeric">Your answer
-          <input id="numeric-answer" autoFocus inputMode="decimal" autoComplete="off" value={answer} onChange={(e) => setAnswer(e.target.value)} aria-invalid={!!entryError} />
+          <input id="numeric-answer" autoFocus inputMode="decimal" autoComplete="off" value={answer} onChange={(e) => setAnswer(e.target.value)} aria-invalid={!!entryError} readOnly={retryLocked} />
           {entryError && <span className="hint err" role="alert">{entryError}</span>}
         </label>
       ) : (
         <div className="numeric-result">
-          {first && <span className={first.result.correct ? "ok" : "miss"}>Your answer: <b>{first.answer}</b></span>}
+          {first && <span className={first.result.correct ? "ok" : "miss"}>Your answer: <b>{first.answer ?? "Blank"}</b></span>}
           <span className="ok">Correct: <b>{result?.key?.join(" or ")}</b></span>
         </div>
       )}
@@ -195,7 +209,7 @@ export default function QuestionCard({
         {item.seen_before && <span className="pill warn">Seen before · practice only</span>}
         {reason && <span className="reason">{reason}</span>}
         <span className="spacer" />
-        <PaceRing start={started} target={paceSeconds(section)} running={phase === "answer"} />
+        {!coldRetry && <PaceRing start={started} target={paceSeconds(section)} running={phase === "answer"} />}
       </div>
 
       {ruleHint && phase !== "saved" && <div className="cue">Your rule: {ruleHint}</div>}
@@ -232,10 +246,13 @@ export default function QuestionCard({
 
       {phase === "retry" && (
         <div className="actions">
-          <div className="note retry"><b>Not quite. One more look, no clock.</b><span>{item.format === "mc" ? "Your first answer is dimmed." : `Your first answer was ${first?.answer}.`} The explanation stays hidden until you try again.</span></div>
+          <div className="note retry">
+            <b>{coldRetry ? "Try this again without the clock." : "Not quite. One more look, no clock."}</b>
+            <span>{first?.answer === null ? "This question was blank in the module." : item.format === "mc" ? "Your first answer is dimmed." : `Your first answer was ${first?.answer}.`} The explanation stays hidden until you try again.</span>
+          </div>
           <div className="row">
-            <button className="go" onClick={() => submit()} disabled={!answer || !!entryError || busy}>Check again</button>
-            <button className="ghost" onClick={() => submit(true)} disabled={busy}>Show me the solution</button>
+            <button className="go" onClick={() => submit()} disabled={!answer || !!entryError || busy}>{retryRecorded ? "Finish review" : "Check again"}</button>
+            {!coldRetry && <button className="ghost" onClick={() => submit(true)} disabled={busy}>Show me the solution</button>}
           </div>
         </div>
       )}
@@ -279,7 +296,7 @@ export default function QuestionCard({
           )}
           {(!missed || phase === "saved") && (
             <div className="row">
-              <button className="go" onClick={finish}>Next</button>
+              <button className="go" onClick={finish}>{coldRetry ? "Back to review" : "Next"}</button>
               {onSimilar && phase !== "saved" && <button className="ghost" onClick={onSimilar}>Try a similar question</button>}
               <span className="hint">Return</span>
             </div>

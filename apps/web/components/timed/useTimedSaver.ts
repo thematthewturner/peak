@@ -7,6 +7,10 @@ export function timedModulePath(id: string) {
   return `/timed/modules/${encodeURIComponent(id)}`;
 }
 
+export function timedRunHref(id: string) {
+  return `/timed/run/?id=${encodeURIComponent(id)}`;
+}
+
 export function timedReviewHref(id: string) {
   return `/timed/review/?id=${encodeURIComponent(id)}`;
 }

@@ -6,6 +6,14 @@ export function Html({ html, className = "" }: { html: string | null | undefined
   return html ? <div className={`html ${className}`} dangerouslySetInnerHTML={{ __html: html }} /> : null;
 }
 
+export function ItemFigures({ figures, className }: { figures: string[]; className?: string }) {
+  return figures.map((figure, index) => figure.trimStart().startsWith("<")
+    ? <Html key={index} html={figure} className={className} />
+    // Figure sources are bank assets with their own dimensions.
+    // eslint-disable-next-line @next/next/no-img-element
+    : <div key={index} className={className ? `html ${className}` : "html"}><img src={figure} alt={`Figure ${index + 1}`} /></div>);
+}
+
 /** A worked example: the question with its answer marked and the official explanation. */
 export default function Solved({ item, compact = false }: { item: SolvedItem; compact?: boolean }) {
   return (
