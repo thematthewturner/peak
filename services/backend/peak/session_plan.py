@@ -176,7 +176,8 @@ def build(db, user_id: str, minutes: int, today: date, seed: int | None = None, 
         avoid = {origin_item.family_id} if origin_item and origin_item.family_id else set()
         label = t.rule or t.cue or "your fix"
         if t.state == "RETRY_DUE":
-            if origin_item:
+            from .timed import reserved_item_ids
+            if origin_item and origin_item.id not in reserved_item_ids(db, user_id):  # else: next session
                 steps.append(step("reattempt", origin_item, "warmup", "From your log: the question you missed, two days later",
                                   ticket_id=t.id, rule=t.rule))
             proof = pick(db, user_id, skill_id=t.skill_id, difficulty=target_difficulty(stats.get(t.skill_id)),

@@ -147,16 +147,21 @@ def blueprint(section: str, kind: str, n: int) -> list[tuple[str, str, int, int]
     return [(d, diff, c, q) for (d, diff, c), q in zip(cells, apportion(numeric, [c for _, _, c in cells]))]
 
 
-def _allocate(demand: dict[str, int], supply: dict[str, int]) -> dict[tuple[str, str], int]:
-    """How many items each difficulty cell takes from each difficulty pool: as many as the pools allow, exact matches
-    first, adjacent difficulty only where needed. A min-cost max-flow on a 3x3 graph, so a scarce difficulty goes where
-    nothing else can stand in for it (medium items fill the hard cell while easy items fill the medium one) instead of
-    to whichever cell happens to be filled first. Returns {(cell, pool): count}."""
+REPEAT_COST = 100  # one more seen-before item costs more than any number of adjacent-difficulty swaps
+
+
+def _allocate(demand: dict[str, int], tiers: list[dict[str, int]]) -> dict[tuple[int, str, str], int]:
+    """How many items each difficulty cell takes from each (tier, difficulty) pool, where tier 0 is unseen and tier 1
+    seen-before. A min-cost max-flow: fill as many slots as the pools allow, then use as few seen items as possible,
+    then as few adjacent-difficulty swaps. Solving the tiers together keeps a scarce unseen item where no repeat can
+    stand in for it, and solving across the domain keeps a scarce difficulty where nothing else can stand in for it
+    (medium items fill the hard cell while easy items fill the medium one). Returns {(tier, cell, pool): count}."""
     levels = tuple(DIFF_RANK)
     src, sink = 0, 1
-    pool_node = {d: 2 + i for i, d in enumerate(levels)}
-    cell_node = {d: 5 + i for i, d in enumerate(levels)}
-    graph: list[list[list]] = [[] for _ in range(8)]
+    cell_node = {d: 2 + i for i, d in enumerate(levels)}
+    pool_node = {(t, d): 5 + 3 * t + i for t in range(len(tiers)) for i, d in enumerate(levels)}
+    size = 5 + 3 * len(tiers)
+    graph: list[list[list]] = [[] for _ in range(size)]
     big = sum(demand.values())
 
     def edge(u, v, cap, cost):
@@ -165,16 +170,17 @@ def _allocate(demand: dict[str, int], supply: dict[str, int]) -> dict[tuple[str,
         return graph[u][-1]
 
     for d in levels:
-        edge(src, pool_node[d], supply.get(d, 0), 0)
         edge(cell_node[d], sink, demand.get(d, 0), 0)
-    forward = {(c, d): edge(pool_node[d], cell_node[c], big, 0 if d == c else 1)
-               for c in levels for d in (c, *ADJACENT[c])}
+    for (t, d), node in pool_node.items():
+        edge(src, node, tiers[t].get(d, 0), 0)
+    forward = {(t, c, d): edge(pool_node[(t, d)], cell_node[c], big, REPEAT_COST * t + (0 if d == c else 1))
+               for t in range(len(tiers)) for c in levels for d in (c, *ADJACENT[c])}
     while True:  # successive shortest paths; Bellman-Ford because residual edges carry negative costs
-        dist, prev = [math.inf] * 8, [None] * 8
+        dist, prev = [math.inf] * size, [None] * size
         dist[src] = 0
-        for _ in range(8):
+        for _ in range(size):
             changed = False
-            for u in range(8):
+            for u in range(size):
                 if dist[u] == math.inf:
                     continue
                 for i, (v, cap, cost, _) in enumerate(graph[u]):
@@ -280,9 +286,10 @@ class _Assembler:
             got[cell]["n"] += 1
             got[cell]["numeric"] += it.format == "numeric"
 
-        def tier(pools, seen: bool):
-            supply = {d: sum(1 for it in pools.get((domain, d), []) if it.id not in self.used) for d in self.allowed}
-            alloc = _allocate(short(), supply)
+        def supply(pools) -> dict[str, int]:
+            return {d: sum(1 for it in pools.get((domain, d), []) if it.id not in self.used) for d in self.allowed}
+
+        def tier(pools, seen: bool, alloc: dict):
             for (cell, d), k in sorted(alloc.items(), key=lambda kv: kv[0][0] != kv[0][1]):  # exact matches first
                 pool = pools.get((domain, d), [])
                 for _ in range(k):
@@ -294,7 +301,9 @@ class _Assembler:
                         break
                     add(it, cell, d, "seen" if seen else ("unseen" if d == cell else "adjacent"))
 
-        tier(self.unseen, seen=False)
+        # Unseen items, planned together with the seen pool so a repeat can still cover what they can't.
+        joint = _allocate(short(), [supply(self.unseen), supply(self.seen)])
+        tier(self.unseen, False, {(c, d): k for (t, c, d), k in joint.items() if t == 0})
         for cell in list(short()):  # then W3 template items
             for sid in self._skills_weakest_first(domain):
                 need = quota[cell][0] - got[cell]["n"]
@@ -307,7 +316,8 @@ class _Assembler:
                             or (it.difficulty or "medium") not in self.allowed):
                         continue
                     add(it, cell, cell, "template")
-        tier(self.seen, seen=True)  # last resort: seen before (flagged, never a first exposure)
+        # last resort: seen before (flagged, never a first exposure)
+        tier(self.seen, True, {(c, d): k for (_, c, d), k in _allocate(short(), [supply(self.seen)]).items()})
 
     def ordered(self) -> list[dict]:
         from .session_plan import interleave
@@ -707,10 +717,15 @@ def _is_cold_retry(x: Attempt) -> bool:
 
 
 def _retry_times(db, user_id: str, item_ids) -> dict[str, list[str]]:
-    rows = db.scalars(select(Attempt).where(Attempt.user_id == user_id, Attempt.item_id.in_(list(item_ids)),
-                                            Attempt.idempotency_key.not_like("timed-module:%"))).all()
+    rows = db.execute(select(Attempt, Session).outerjoin(Session, Session.id == Attempt.session_id).where(
+        Attempt.user_id == user_id, Attempt.item_id.in_(list(item_ids)),
+        Attempt.idempotency_key.not_like("timed-module:%"))).all()
     out: dict[str, list[str]] = defaultdict(list)
-    for x in rows:
+    for x, sess in rows:
+        # An answer inside any other timed session is timed work, not a cold retry. (POST /api/attempts refuses a
+        # running module's session, so an attempt filed under a module came after its submit.)
+        if sess is not None and sess.mode == "timed" and not is_module(sess):
+            continue
         if _is_cold_retry(x):
             out[x.item_id].append(x.created)
     return out
@@ -746,12 +761,9 @@ def active_item_ids(db, user_id: str) -> set[str]:
 
 
 def reserved_item_ids(db, user_id: str) -> set[str]:
-    """Items in her unsubmitted module. Read-only (it never settles a deadline), so ordinary practice selection
-    (/api/items/next, session_plan.pick) can call it freely and never hands one of them out."""
-    out: set[str] = set()
-    for s in _open_modules(db, user_id):
-        out |= {e["item_id"] for e in plan(s)["items"]}
-    return out
+    """Items in her running module, for ordinary practice selection (/api/items/next, session_plan.pick) to leave
+    alone. A module past its deadline is auto-submitted first, so its items are released (and graded) right away."""
+    return active_item_ids(db, user_id)
 
 
 def closed_item_ids(db, user_id: str) -> set[str]:
@@ -770,8 +782,10 @@ def review_attempt(db, a: Attempt, item: Item, session: Session | None = None, *
     if item.id in (hidden if hidden is not None else active_item_ids(db, a.user_id)):
         return closed
     if item.id in (pending if pending is not None else pending_retry_item_ids(db, a.user_id, [item.id])):
-        return {"attempt_id": a.id, "correct": False if a.correct is False else None, "revealed": False,
-                "needs_cold_retry": True}
+        # Only the timed miss itself says "wrong"; any other attempt (an older one, an aided or blank retry) shows
+        # the same closed result whatever its grade, so it can't be used to test an answer.
+        miss = is_timed_attempt(a) and a.correct is not True
+        return {"attempt_id": a.id, "correct": False if miss else None, "revealed": False, "needs_cold_retry": True}
     return item_svc.review(db, a, item, timed=False)
 
 
@@ -809,6 +823,9 @@ def review(db, s: Session) -> dict:
     tail = [r["elapsed_ms"] for r in out[len(out) - math.ceil(len(out) / 4):] if r["elapsed_ms"] > 0] if out else []
     fresh = [(r, a) for r, (_, a, _) in zip(out, rows) if a.first_exposure]
     stamina = sub.get("stamina") or _stamina(db, s, t)
+    if any(r["redacted"] for r in out) and not stamina["promoted"]:
+        # its first-try percentage would let the visible rows give the hidden ones away
+        stamina = {**stamina, "message": "Some results here stay hidden while you work on those questions again."}
     return {
         "module_id": s.id, "total": len(out), "answered": sum(1 for r in out if r["answer"] is not None),
         "correct": sum(1 for r in out if r["correct"]), "seconds_used": sub["seconds_used"],

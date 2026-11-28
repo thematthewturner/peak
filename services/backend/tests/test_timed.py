@@ -640,7 +640,8 @@ def test_an_older_attempt_stays_closed_while_a_timed_miss_awaits_its_retry(clien
     key = db.get(Attempt, old[item["id"]]).idempotency_key  # an idempotent replay of the older attempt
     replay = student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": key, "answer": "B"}).json()
     assert replay["created"] is False and replay["revealed"] is False and "key" not in replay
-    assert all(a["correct"] is None for a in student.get("/api/attempts").json() if a["item_id"] == item["id"])
+    mine = [a for a in student.get("/api/attempts").json() if a["item_id"] == item["id"]]
+    assert len(mine) == 3 and all(a["correct"] is False and a["hidden"] is True for a in mine)  # right ones too
     student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "cold-7777", "answer": right(item)})
     assert student.get(f"/api/attempts/{old[item['id']]}/review").json()["revealed"] is True
 
@@ -676,7 +677,9 @@ def test_previous_module_review_hides_an_item_reused_by_the_running_one(clients,
         else:
             assert r["redacted"] is False and r["correct"] is True
     assert old["review"]["correct"] == 22 - len(shared)  # totals don't give it away either
-    assert all(a["correct"] is None for a in student.get("/api/attempts").json() if a["item_id"] in shared)
+    assert "%" not in old["review"]["stamina"]["message"] and "hidden" in old["review"]["stamina"]["message"]
+    listed = [a for a in student.get("/api/attempts?limit=200").json() if a["item_id"] in shared]
+    assert listed and all(a["correct"] is False and a["hidden"] is True for a in listed)
     student.put(f"/api/timed/modules/{second['id']}/responses", json={"seq": 1, "responses": answers(second, right)})
     submit(student, second, "submit-second")
     after = student.get(f"/api/timed/modules/{first['id']}").json()
@@ -828,11 +831,16 @@ def test_scarce_difficulties_are_allocated_across_the_domain(clients, db):
 
 def test_allocate_unit():
     # Codex's example: 8 slots (3 easy, 3 medium, 2 hard) from 6 easy + 2 medium
-    got = timed._allocate({"easy": 3, "medium": 3, "hard": 2}, {"easy": 6, "medium": 2})
-    assert sum(got.values()) == 8 and got[("hard", "medium")] == 2 and got[("medium", "easy")] == 3
-    exact = timed._allocate({"easy": 2, "medium": 2}, {"easy": 5, "medium": 5, "hard": 5})
-    assert exact == {("easy", "easy"): 2, ("medium", "medium"): 2}  # exact matches first
-    assert timed._allocate({"hard": 3}, {"easy": 9}) == {}  # easy is never adjacent to hard
+    got = timed._allocate({"easy": 3, "medium": 3, "hard": 2}, [{"easy": 6, "medium": 2}])
+    assert sum(got.values()) == 8 and got[(0, "hard", "medium")] == 2 and got[(0, "medium", "easy")] == 3
+    exact = timed._allocate({"easy": 2, "medium": 2}, [{"easy": 5, "medium": 5, "hard": 5}])
+    assert exact == {(0, "easy", "easy"): 2, (0, "medium", "medium"): 2}  # exact matches first
+    assert timed._allocate({"hard": 3}, [{"easy": 9}]) == {}  # easy is never adjacent to hard
+    # across tiers (round 3): one unseen medium + two seen hard fill easy/medium/hard with only two repeats
+    tiers = timed._allocate({"easy": 1, "medium": 1, "hard": 1}, [{"medium": 1}, {"hard": 2}])
+    assert tiers == {(0, "easy", "medium"): 1, (1, "medium", "hard"): 1, (1, "hard", "hard"): 1}
+    # with enough unseen supply no repeat is used at all, even at the price of adjacent swaps
+    assert all(t == 0 for t, _, _ in timed._allocate({"easy": 2, "hard": 1}, [{"medium": 3}, {"easy": 2, "hard": 1}]))
 
 
 def test_withdrawn_item_drops_full_module_credit(clients, db):
@@ -912,3 +920,107 @@ def test_last_quarter_pace_averages_only_measured_items(clients, db):
     assert submit(student, m)["pacing"]["last_quarter_s_per_item"] == 75.0
     other = start(student, kind="micro")
     assert submit(student, other, "submit-untimed")["pacing"]["last_quarter_s_per_item"] == 0.0
+
+
+# ---- third review round ------------------------------------------------------------------------------
+def timed_miss(db, student):
+    bank(db)
+    m = start(student)
+    item = m["items"][0]
+    row = next(r for r in submit(student, m)["items"] if r["item_id"] == item["id"])  # blank: a timed miss
+    return item, row
+
+
+def test_an_answer_inside_another_timed_session_is_not_a_cold_retry(clients, db):
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    item, row = timed_miss(db, student)
+    old_style = student.post("/api/sessions", json={"purpose": "timed", "mode": "timed"}).json()["id"]
+    r = student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": "in-timed-01",
+                                            "answer": right(item), "session_id": old_style})
+    assert r.status_code == 200 and r.json()["revealed"] is False
+    assert timed.awaiting_cold_retry(db, uid, item["id"])
+    assert student.get(f"/api/attempts/{row['attempt_id']}/review").json()["revealed"] is False
+    # a running module's session can't carry an attempt at all
+    running = start(student, kind="micro")
+    other = db.scalars(select(Item).where(Item.id.not_in([it["id"] for it in running["items"]]))).first()
+    r = student.post("/api/attempts", json={"item_id": other.id, "idempotency_key": "in-module-1", "answer": "B",
+                                            "session_id": running["id"]})
+    assert r.status_code == 409
+
+
+def test_a_nonqualifying_retry_never_tells_right_from_wrong(clients, db):
+    _, student = clients
+    item, _ = timed_miss(db, student)
+    shapes = []
+    for key, answer in (("aided-right", right(item)), ("aided-wrong", wrong(item))):
+        r = student.post("/api/attempts", json={"item_id": item["id"], "idempotency_key": f"{key}-0001",
+                                                "answer": answer, "flags": {"aided": True}}).json()
+        shapes.append({k: v for k, v in r.items() if k != "attempt_id"})
+    assert shapes[0] == shapes[1] == {"created": True, "correct": None, "revealed": False, "needs_cold_retry": True}
+
+
+def test_unseen_items_are_planned_with_the_seen_pool(clients, db):
+    bank(db, domains=["algebra", "advanced_math", "geometry_trigonometry"])
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    names = OFFICIAL_SKILLS["problem_solving_data_analysis"]
+    psda = []
+    for n, diff in enumerate(["medium", "hard", "hard"]):  # PSDA needs easy 1, medium 1, hard 1
+        it = Item(origin="official", source_ref=f"PS{n}", skill_id=skill_id("problem_solving_data_analysis", names[n]),
+                  family_id=f"ps-{n}", difficulty=diff, format="mc", status="verified",
+                  content=json.dumps({"stem": "q", "choices": CHOICES}), key='["B"]')
+        db.add(it)
+        db.flush()
+        psda.append(it)
+    for i, it in enumerate(psda[1:]):  # both hard ones were seen before
+        db.add(Attempt(user_id=uid, item_id=it.id, answer="A", correct=False, idempotency_key=f"psda-seen-{i}",
+                       created=(datetime.now(timezone.utc) - timedelta(days=10)).isoformat()))
+    db.commit()
+    m = start(student)
+    got = [it for it in m["items"] if it["skill_id"].startswith("problem_solving")]
+    assert len(got) == 3 and len(m["items"]) == 22  # the unseen medium takes the easy slot, repeats cover the rest
+    assert sum(it["seen_before"] for it in got) == 2
+
+
+def test_an_expired_module_is_released_when_practice_starts(clients, db, monkeypatch):
+    bank(db, per_cell=1, domains=MATH)
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    m = start(student)
+    travel(monkeypatch, 35 * 60 + 31)
+    assert student.get("/api/items/next").status_code == 200
+    assert json.loads(db.get(Session, m["id"]).plan)["timed"]["submit"]["auto"] is True
+    assert timed.reserved_item_ids(db, uid) == set()
+
+
+def test_guided_warmup_defers_a_reattempt_sitting_in_the_running_module(clients, db):
+    from datetime import date
+
+    from peak import session_plan
+    bank(db)
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    m = start(student, kind="micro")
+    origin = db.get(Item, m["items"][0]["id"])
+    a = Attempt(user_id=uid, item_id=origin.id, answer="A", correct=False, idempotency_key="warm-origin-1",
+                created=(datetime.now(timezone.utc) - timedelta(days=3)).isoformat())
+    db.add(a)
+    db.flush()
+    db.add(Ticket(user_id=uid, skill_id=origin.skill_id, origin_attempt_id=a.id, cause="execution",
+                  micro_skill="sign_slips", state="RETRY_DUE", repaired_at=(date.today() - timedelta(days=3)).isoformat(),
+                  next_due=date.today().isoformat()))
+    db.commit()
+    plan = session_plan.build(db, uid, 45, date.today(), seed=1, section="math")
+    assert origin.id not in {s.get("item_id") for s in plan["steps"]}
+    assert not set(m_id["id"] for m_id in m["items"]) & {s.get("item_id") for s in plan["steps"]}
+
+
+def test_attempt_history_settles_an_expired_module_before_listing(clients, db, monkeypatch):
+    bank(db)
+    _, student = clients
+    m = start(student)
+    travel(monkeypatch, 35 * 60 + 31)
+    listed = student.get("/api/attempts?limit=200").json()
+    assert sum(1 for a in listed if a["item_id"] in {it["id"] for it in m["items"]}) == 22
+    assert all(a["hidden"] is True and a["correct"] is False for a in listed)  # all blank misses, awaiting retries

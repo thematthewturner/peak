@@ -70,6 +70,8 @@ def create_attempt(body: AttemptIn, user=Depends(authenticate), db=Depends(get_d
         session = db.get(Session, body.session_id)
         if not session or session.user_id != user.id:
             raise HTTPException(404, "Session not found")
+        if timed_svc.is_module(session) and not timed_svc.submitted(session):
+            raise HTTPException(409, "A running timed module saves through /api/timed")
     try:
         attempt, created = svc.record_attempt(
             db, user_id=user.id, item=item, idempotency_key=body.idempotency_key, answer=body.answer,
@@ -96,13 +98,17 @@ def attempt_review(attempt_id: str, user=Depends(authenticate), db=Depends(get_d
 
 @router.get("/attempts")
 def list_attempts(user=Depends(authenticate), db=Depends(get_db), limit: int = 50):
+    running = timed_svc.active_item_ids(db, user.id)  # settles an expired module first, so the page includes it
     rows = db.scalars(
         select(Attempt).where(Attempt.user_id == user.id).order_by(Attempt.created.desc()).limit(min(limit, 200))
     ).all()
-    closed = timed_svc.closed_item_ids(db, user.id)  # in her running module, or a timed miss awaiting its retry
+    # In her running module, or a timed miss awaiting its cold retry: the grade stays hidden, but the attempt stays in
+    # any accuracy denominator as not (yet) right. Every attempt on such an item looks the same, so none gives it away.
+    closed = running | timed_svc.pending_retry_item_ids(db, user.id, {a.item_id for a in rows})
     return [
-        {"id": a.id, "item_id": a.item_id, "correct": None if a.item_id in closed else a.correct, "confidence": a.confidence,
-         "elapsed_ms": a.elapsed_ms, "created": a.created}
+        {"id": a.id, "item_id": a.item_id, "correct": False if a.item_id in closed else a.correct,
+         "confidence": a.confidence, "elapsed_ms": a.elapsed_ms, "created": a.created,
+         **({"hidden": True} if a.item_id in closed else {})}
         for a in rows
     ]
 
