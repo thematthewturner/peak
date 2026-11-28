@@ -147,7 +147,61 @@ def blueprint(section: str, kind: str, n: int) -> list[tuple[str, str, int, int]
     return [(d, diff, c, q) for (d, diff, c), q in zip(cells, apportion(numeric, [c for _, _, c in cells]))]
 
 
+def _allocate(demand: dict[str, int], supply: dict[str, int]) -> dict[tuple[str, str], int]:
+    """How many items each difficulty cell takes from each difficulty pool: as many as the pools allow, exact matches
+    first, adjacent difficulty only where needed. A min-cost max-flow on a 3x3 graph, so a scarce difficulty goes where
+    nothing else can stand in for it (medium items fill the hard cell while easy items fill the medium one) instead of
+    to whichever cell happens to be filled first. Returns {(cell, pool): count}."""
+    levels = tuple(DIFF_RANK)
+    src, sink = 0, 1
+    pool_node = {d: 2 + i for i, d in enumerate(levels)}
+    cell_node = {d: 5 + i for i, d in enumerate(levels)}
+    graph: list[list[list]] = [[] for _ in range(8)]
+    big = sum(demand.values())
+
+    def edge(u, v, cap, cost):
+        graph[u].append([v, cap, cost, len(graph[v])])
+        graph[v].append([u, 0, -cost, len(graph[u]) - 1])
+        return graph[u][-1]
+
+    for d in levels:
+        edge(src, pool_node[d], supply.get(d, 0), 0)
+        edge(cell_node[d], sink, demand.get(d, 0), 0)
+    forward = {(c, d): edge(pool_node[d], cell_node[c], big, 0 if d == c else 1)
+               for c in levels for d in (c, *ADJACENT[c])}
+    while True:  # successive shortest paths; Bellman-Ford because residual edges carry negative costs
+        dist, prev = [math.inf] * 8, [None] * 8
+        dist[src] = 0
+        for _ in range(8):
+            changed = False
+            for u in range(8):
+                if dist[u] == math.inf:
+                    continue
+                for i, (v, cap, cost, _) in enumerate(graph[u]):
+                    if cap > 0 and dist[u] + cost < dist[v]:
+                        dist[v], prev[v], changed = dist[u] + cost, (u, i), True
+            if not changed:
+                break
+        if dist[sink] == math.inf:
+            break
+        f, v = math.inf, sink
+        while v != src:
+            u, i = prev[v]
+            f, v = min(f, graph[u][i][1]), u
+        v = sink
+        while v != src:
+            u, i = prev[v]
+            e = graph[u][i]
+            e[1] -= f
+            graph[v][e[3]][1] += f
+            v = u
+    return {k: big - e[1] for k, e in forward.items() if big - e[1] > 0}
+
+
 class _Assembler:
+    """Pools hold only selection metadata (id, skill, family, difficulty, format, domain); full items are loaded for
+    the chosen ids at the end."""
+
     def __init__(self, db, user_id: str, section: str, kind: str, rng: random.Random):
         self.db, self.user_id, self.section, self.kind, self.rng = db, user_id, section, kind, rng
         self.allowed = ("medium", "hard") if kind == "hard_m2" else ("easy", "medium", "hard")
@@ -156,18 +210,19 @@ class _Assembler:
             select(Attempt.item_id, func.max(Attempt.created)).where(Attempt.user_id == user_id).group_by(Attempt.item_id)
         ).all())
         rows = db.execute(
-            select(Item, Skill.domain).join(Skill, Skill.id == Item.skill_id)
+            select(Item.id, Item.skill_id, Item.family_id, Item.difficulty, Item.format, Skill.domain)
+            .join(Skill, Skill.id == Item.skill_id)
             .where(Item.status == "verified", Item.benchmark_locked.is_(False), Skill.section == section,
                    Item.origin != "template")  # template variants come in only through template_supply
             .order_by(Item.id)
         ).all()
-        self.unseen: dict[tuple, list[Item]] = defaultdict(list)
-        self.seen: dict[tuple, list[Item]] = defaultdict(list)
-        for item, domain in rows:
-            diff = item.difficulty if item.difficulty in DIFF_RANK else (None if kind == "hard_m2" else "medium")
+        self.unseen: dict[tuple, list] = defaultdict(list)
+        self.seen: dict[tuple, list] = defaultdict(list)
+        for row in rows:
+            diff = row.difficulty if row.difficulty in DIFF_RANK else (None if kind == "hard_m2" else "medium")
             if diff not in self.allowed:
                 continue
-            (self.seen if item.id in self.last_seen else self.unseen)[(domain, diff)].append(item)
+            (self.seen if row.id in self.last_seen else self.unseen)[(row.domain, diff)].append(row)
         for pool in self.unseen.values():
             rng.shuffle(pool)
         for pool in self.seen.values():
@@ -178,7 +233,7 @@ class _Assembler:
         self.picks: list[dict] = []
         self._weak: list[str] | None = None
 
-    def _choose(self, pool: list[Item], fmt: str | None) -> Item | None:
+    def _choose(self, pool: list, fmt: str | None):
         """Spread skills and avoid repeating an item family; pool order breaks ties (random or least recent)."""
         best, best_score = None, None
         for it in pool:
@@ -191,7 +246,7 @@ class _Assembler:
                     break
         return best
 
-    def _add(self, item: Item, domain: str, diff: str, source: str):
+    def _add(self, item, domain: str, diff: str, source: str):
         self.used.add(item.id)
         if item.family_id:
             self.families.add(item.family_id)
@@ -211,43 +266,48 @@ class _Assembler:
                                 key=lambda sid: (-miss(sid), sid))
         return [sid for sid in self._weak if self.domain_of.get(sid) == domain]
 
-    def fill(self, domain: str, diff: str, n: int, numeric: int):
-        got = {"n": 0, "numeric": 0}
+    def fill(self, domain: str, cells: list[tuple[str, int, int]]):
+        """One domain's (difficulty, count, numeric) cells: unseen items, exact then adjacent difficulty allocated
+        across the whole domain; then W3 template items; then seen-before items, allocated the same way."""
+        quota = {diff: (n, numeric) for diff, n, numeric in cells}
+        got = {diff: {"n": 0, "numeric": 0} for diff in quota}
 
-        def want():
-            if self.section != "math":
-                return None
-            return "numeric" if got["numeric"] < numeric else "mc"
+        def short() -> dict[str, int]:
+            return {d: n - got[d]["n"] for d, (n, _) in quota.items() if n > got[d]["n"]}
 
-        def take(pools, d, source):
-            pool = pools.get((domain, d), [])
-            while got["n"] < n:
-                it = self._choose(pool, want()) or self._choose(pool, None)
-                if not it:
-                    return
-                self._add(it, domain, diff if source == "unseen" else d, source)
-                got["n"] += 1
-                got["numeric"] += it.format == "numeric"
+        def add(it, cell, d, source):
+            self._add(it, domain, d, source)
+            got[cell]["n"] += 1
+            got[cell]["numeric"] += it.format == "numeric"
 
-        near = [d for d in ADJACENT[diff] if d in self.allowed]
-        take(self.unseen, diff, "unseen")
-        for d in near:
-            take(self.unseen, d, "adjacent")
-        if got["n"] < n:  # then W3 template items
+        def tier(pools, seen: bool):
+            supply = {d: sum(1 for it in pools.get((domain, d), []) if it.id not in self.used) for d in self.allowed}
+            alloc = _allocate(short(), supply)
+            for (cell, d), k in sorted(alloc.items(), key=lambda kv: kv[0][0] != kv[0][1]):  # exact matches first
+                pool = pools.get((domain, d), [])
+                for _ in range(k):
+                    fmt = None
+                    if self.section == "math":
+                        fmt = "numeric" if got[cell]["numeric"] < quota[cell][1] else "mc"
+                    it = self._choose(pool, fmt) or self._choose(pool, None)
+                    if not it:
+                        break
+                    add(it, cell, d, "seen" if seen else ("unseen" if d == cell else "adjacent"))
+
+        tier(self.unseen, seen=False)
+        for cell in list(short()):  # then W3 template items
             for sid in self._skills_weakest_first(domain):
-                if got["n"] >= n:
+                need = quota[cell][0] - got[cell]["n"]
+                if need <= 0:
                     break
-                for it in template_supply(self.db, self.user_id, skill_id=sid, difficulty=diff, n=n - got["n"],
-                                          exclude=set(self.used))[: n - got["n"]]:
+                for it in template_supply(self.db, self.user_id, skill_id=sid, difficulty=cell, n=need,
+                                          exclude=set(self.used))[:need]:
                     if (not isinstance(it, Item) or it.id in self.used or not item_svc.servable(it, purpose="timed")
                             or self.domain_of.get(it.skill_id) != domain
                             or (it.difficulty or "medium") not in self.allowed):
                         continue
-                    self._add(it, domain, diff, "template")
-                    got["n"] += 1
-                    got["numeric"] += it.format == "numeric"
-        for d in [diff, *near]:  # last resort: seen before (flagged, never a first exposure)
-            take(self.seen, d, "seen")
+                    add(it, cell, cell, "template")
+        tier(self.seen, seen=True)  # last resort: seen before (flagged, never a first exposure)
 
     def ordered(self) -> list[dict]:
         from .session_plan import interleave
@@ -277,9 +337,18 @@ class _Assembler:
 def assemble(db, user_id: str, section: str, kind: str, size: int | None = None, *, seed: int | None = None) -> list[dict]:
     n = module_size(kind, section, size)
     asm = _Assembler(db, user_id, section, kind, random.Random(seed))
+    cells: dict[str, list] = defaultdict(list)
     for domain, diff, count, numeric in blueprint(section, kind, n):
-        asm.fill(domain, diff, count, numeric)
-    return asm.ordered()
+        cells[domain].append((diff, count, numeric))
+    for domain in DOMAIN_ORDER[section]:
+        if cells.get(domain):
+            asm.fill(domain, cells[domain])
+    picks = asm.ordered()
+    ids = [p["item"].id for p in picks if not isinstance(p["item"], Item)]
+    full = {i.id: i for i in db.scalars(select(Item).where(Item.id.in_(ids)))} if ids else {}
+    for p in picks:
+        p["item"] = full.get(p["item"].id, p["item"])
+    return picks
 
 
 # ---- module lifecycle --------------------------------------------------------------------------
@@ -406,7 +475,8 @@ def _obj(text: str | None) -> dict:
 
 
 def drafts(db, s: Session) -> tuple[dict, int]:
-    """Merged drafts (the highest seq wins per item) and the last saved seq (0 before any save)."""
+    """Merged drafts and the last saved seq (0 before any save). Each item keeps the response from the highest seq
+    that names it, so a delayed lower-seq save still lands for items no later save touched."""
     rows = db.scalars(select(Event).where(Event.session_id == s.id, Event.kind == "responses").order_by(Event.seq)).all()
     merged: dict = {}
     for r in rows:
@@ -433,9 +503,10 @@ def save(db, s: Session, seq: int, responses: dict[str, dict]) -> int:
         ids = {e["item_id"] for e in plan(s)["items"]}
         if set(responses) - ids:
             raise TimedError("Responses name a question that isn't in this module")
-        last = _last_seq(db, s)
-        if last is not None and seq <= last:
-            return last  # a stale or repeated save is ignored
+        if db.scalar(select(Event.id).where(Event.session_id == s.id, Event.kind == "responses", Event.seq == seq)):
+            return _last_seq(db, s) or 0  # a repeated save is a no-op
+        # A lower seq than the last is still stored: drafts() resolves per item, so it only fills items that no
+        # higher seq has written.
         db.add(Event(session_id=s.id, seq=seq, kind="responses",
                      data=json.dumps({"responses": responses, "at": db_now()})))
         try:
@@ -520,10 +591,15 @@ def submit(db, s: Session, *, key: str, auto: bool = False) -> dict:
             started, deadline = _parse(t["started_at"]), _parse(t["deadline_at"])
             effective = min(at, deadline)  # an auto-submit days later still dates the work to the module
             used = max(0, min(t["seconds_total"], round((effective - started).total_seconds())))
+            graded = []
             for e in t["items"]:
                 item = db.get(Item, e["item_id"])
-                if not _usable(item, e):
-                    continue  # pulled, locked or changed mid-module: not graded
+                if _usable(item, e):
+                    graded.append((e, item))
+            # pulled, locked or changed mid-module: not graded, and the set no longer counts as a full one
+            t["full"] = bool(t.get("full")) and len(graded) == len(t["items"])
+            mixed = len({e["domain"] for e, _ in graded}) >= 2  # unlabeled *mixed* evidence needs several types
+            for e, item in graded:
                 r = responses.get(item.id) or {}
                 answer = r.get("answer")
                 answer = answer.strip() if isinstance(answer, str) and answer.strip() else None
@@ -532,7 +608,7 @@ def submit(db, s: Session, *, key: str, auto: bool = False) -> dict:
                     "timed": True, "kind": t["kind"], "module_id": s.id, "flagged": bool(r.get("flagged")),
                     "eliminated": list(r.get("eliminated") or []), "answer_changes": int(r.get("changes") or 0),
                     "desmos_used": item.id in desmos, "seen_before": bool(e["seen_before"]),
-                    "mixed_unlabeled": True, "under_pace": 0 < elapsed <= _limit_s(t, e) * 1000,  # 0 = not measured
+                    "mixed_unlabeled": mixed, "under_pace": 0 < elapsed <= _limit_s(t, e) * 1000,  # 0 = not measured
                 }
                 _record(db, user_id=s.user_id, session_id=s.id, item=item, answer=answer, elapsed_ms=elapsed,
                         flags=flags, at=effective)
@@ -622,12 +698,46 @@ def is_timed_attempt(a: Attempt) -> bool:
     return a.idempotency_key.startswith("timed-module:")
 
 
+def _is_cold_retry(x: Attempt) -> bool:
+    """What unlocks a timed miss: an answered (nonblank), unaided attempt outside any timed module."""
+    if is_timed_attempt(x) or x.correct is None or not (x.answer or "").strip():
+        return False
+    f = _obj(x.flags)
+    return not (f.get("aided") or f.get("worked_example") or f.get("timed"))
+
+
+def _retry_times(db, user_id: str, item_ids) -> dict[str, list[str]]:
+    rows = db.scalars(select(Attempt).where(Attempt.user_id == user_id, Attempt.item_id.in_(list(item_ids)),
+                                            Attempt.idempotency_key.not_like("timed-module:%"))).all()
+    out: dict[str, list[str]] = defaultdict(list)
+    for x in rows:
+        if _is_cold_retry(x):
+            out[x.item_id].append(x.created)
+    return out
+
+
 def _retried(db, a: Attempt) -> bool:
-    """A later answered attempt on the same item: the cold retry that unlocks a timed miss. Earlier history on a
-    seen-before item doesn't count, and a worked-example view (correct=None) isn't a retry."""
-    return bool(db.scalar(select(Attempt.id).where(
-        Attempt.user_id == a.user_id, Attempt.item_id == a.item_id, Attempt.id != a.id,
-        Attempt.created > a.created, Attempt.correct.is_not(None)).limit(1)))
+    """A qualifying cold retry after this attempt. Earlier history on a seen-before item doesn't count."""
+    return any(c > a.created for c in _retry_times(db, a.user_id, [a.item_id]).get(a.item_id, []))
+
+
+def pending_retry_item_ids(db, user_id: str, item_ids=None) -> set[str]:
+    """Items with a timed miss that hasn't had its cold retry. Every review of such an item stays closed until then,
+    older attempts included (their count would otherwise satisfy items.review)."""
+    q = select(Attempt.item_id, Attempt.created).where(
+        Attempt.user_id == user_id, Attempt.idempotency_key.like("timed-module:%"), Attempt.correct.is_not(True))
+    if item_ids is not None:
+        q = q.where(Attempt.item_id.in_(list(item_ids)))
+    misses = db.execute(q).all()
+    if not misses:
+        return set()
+    retries = _retry_times(db, user_id, {m.item_id for m in misses})
+    return {m.item_id for m in misses if not any(c > m.created for c in retries.get(m.item_id, []))}
+
+
+def awaiting_cold_retry(db, user_id: str, item_id: str) -> bool:
+    """A timed miss on this item hasn't had its cold retry yet, so its solution stays closed."""
+    return item_id in pending_retry_item_ids(db, user_id, [item_id])
 
 
 def active_item_ids(db, user_id: str) -> set[str]:
@@ -635,47 +745,59 @@ def active_item_ids(db, user_id: str) -> set[str]:
     return {e["item_id"] for e in plan(s)["items"]} if s else set()
 
 
+def reserved_item_ids(db, user_id: str) -> set[str]:
+    """Items in her unsubmitted module. Read-only (it never settles a deadline), so ordinary practice selection
+    (/api/items/next, session_plan.pick) can call it freely and never hands one of them out."""
+    out: set[str] = set()
+    for s in _open_modules(db, user_id):
+        out |= {e["item_id"] for e in plan(s)["items"]}
+    return out
+
+
+def closed_item_ids(db, user_id: str) -> set[str]:
+    """Items whose correctness stays hidden right now: in her running module, or a timed miss awaiting its retry."""
+    return active_item_ids(db, user_id) | pending_retry_item_ids(db, user_id)
+
+
 def review_attempt(db, a: Attempt, item: Item, session: Session | None = None, *,
-                   hidden: set[str] | None = None) -> dict:
-    """The one reveal decision for any attempt (GET /api/attempts/{id}/review and module reviews):
-    nothing while a timed session runs or while the item sits in her running module; a timed miss only after its own
-    later cold retry; everything else per items.review."""
+                   hidden: set[str] | None = None, pending: set[str] | None = None) -> dict:
+    """The one reveal decision for any attempt (POST /api/attempts, GET /api/attempts/{id}/review, module reviews):
+    nothing while a timed session runs or while the item sits in her running module; nothing for any attempt on an
+    item whose timed miss awaits its cold retry; everything else per items.review."""
     closed = {"attempt_id": a.id, "correct": None, "revealed": False}
     if session is not None and session.mode == "timed" and session.ended is None:
         return closed
     if item.id in (hidden if hidden is not None else active_item_ids(db, a.user_id)):
         return closed
-    if is_timed_attempt(a) and a.correct is not True and not _retried(db, a):
-        return {"attempt_id": a.id, "correct": False, "revealed": False, "needs_cold_retry": True}
+    if item.id in (pending if pending is not None else pending_retry_item_ids(db, a.user_id, [item.id])):
+        return {"attempt_id": a.id, "correct": False if a.correct is False else None, "revealed": False,
+                "needs_cold_retry": True}
     return item_svc.review(db, a, item, timed=False)
 
 
-def awaiting_cold_retry(db, user_id: str, item_id: str) -> bool:
-    """A timed miss on this item hasn't had its cold retry yet, so its solution stays closed."""
-    misses = db.scalars(select(Attempt).where(Attempt.user_id == user_id, Attempt.item_id == item_id,
-                                              Attempt.idempotency_key.like("timed-module:%"),
-                                              Attempt.correct.is_not(True))).all()
-    return any(not _retried(db, a) for a in misses)
-
-
 def review(db, s: Session) -> dict:
-    """ModuleReview. Reveal state is live: a miss reveals once its own cold retry exists."""
+    """ModuleReview. Reveal state is live: a miss reveals once its own cold retry exists. A row is redacted (no
+    answer, counted as wrong) while its item is in her running module, or while a timed miss on it awaits its cold
+    retry and this row was right: a right answer would give the key away. Totals use the redacted values."""
     t = plan(s)
     sub = t["submit"]
     desmos = desmos_items(db, s)
     rows = _module_attempts(db, s)
     hidden = active_item_ids(db, s.user_id)
+    pending = pending_retry_item_ids(db, s.user_id, [item.id for _, _, item in rows])
     out, by_domain = [], {}
     for e, a, item in rows:
-        flags = json.loads(a.flags or "{}")
-        rv = review_attempt(db, a, item, hidden=hidden)
+        flags = _obj(a.flags)
+        rv = review_attempt(db, a, item, hidden=hidden, pending=pending)
+        redacted = item.id in hidden or (item.id in pending and a.correct is True)
         elapsed = a.elapsed_ms or 0
         row = {
             "n": len(out) + 1, "item_id": item.id, "attempt_id": a.id, "skill_id": item.skill_id, "domain": e["domain"],
-            "answer": a.answer, "correct": bool(a.correct), "elapsed_ms": elapsed, "flagged": bool(flags.get("flagged")),
+            "answer": None if redacted else a.answer, "correct": False if redacted else bool(a.correct),
+            "elapsed_ms": elapsed, "flagged": bool(flags.get("flagged")),
             "over_pace": elapsed > _limit_s(t, e) * 1000, "revealed": rv["revealed"],
-            "entry_error": flags.get("entry_error"), "seen_before": bool(e["seen_before"]),
-            "desmos_used": item.id in desmos,
+            "entry_error": None if redacted else flags.get("entry_error"), "seen_before": bool(e["seen_before"]),
+            "desmos_used": item.id in desmos, "redacted": redacted,
         }
         if rv["revealed"]:
             row["key"], row["rationale"] = rv["key"], rv["rationale"]
@@ -684,7 +806,7 @@ def review(db, s: Session) -> dict:
         d["correct"] += row["correct"]
         d["total"] += 1
     secs = [r["elapsed_ms"] / 1000 for r in out if r["elapsed_ms"] > 0]
-    tail = out[len(out) - math.ceil(len(out) / 4):] if out else []
+    tail = [r["elapsed_ms"] for r in out[len(out) - math.ceil(len(out) / 4):] if r["elapsed_ms"] > 0] if out else []
     fresh = [(r, a) for r, (_, a, _) in zip(out, rows) if a.first_exposure]
     stamina = sub.get("stamina") or _stamina(db, s, t)
     return {
@@ -696,7 +818,8 @@ def review(db, s: Session) -> dict:
             "p50_s": _pct(secs, 0.5), "p90_s": _pct(secs, 0.9),
             "over_nudge": sum(1 for r in out if r["elapsed_ms"] > t["pace"]["nudge_s"] * 1000),
             "blanks": sum(1 for r in out if r["answer"] is None),
-            "last_quarter_s_per_item": round(sum(r["elapsed_ms"] for r in tail) / 1000 / len(tail), 1) if tail else 0.0,
+            # measured items only; 0.0 when none of the last quarter has a recorded time
+            "last_quarter_s_per_item": round(sum(tail) / 1000 / len(tail), 1) if tail else 0.0,
         },
         "items": out,
         "stamina": stamina,
@@ -714,12 +837,16 @@ def view(db, s: Session) -> dict:
             items.append({**item_svc.student_safe(it), "seen_before": bool(e["seen_before"]), "cap_s": e.get("cap_s")})
     responses, seq = drafts(db, s)
     done = submitted(s)
+    rv = review(db, s) if done else None
+    for r in rv["items"] if rv else []:
+        if r["redacted"]:
+            responses.pop(r["item_id"], None)  # her old draft would give the redacted answer away
     return {
         "id": s.id, "section": t["section"], "kind": t["kind"], "label": t["label"],
         "seconds_total": t["seconds_total"], "started_at": _out(_parse(t["started_at"])),
         "deadline_at": _out(_parse(t["deadline_at"])), "server_now": _out(_now()),
         "per_item_cap_s": t["per_item_cap_s"], "pace": t["pace"], "items": items,
-        "responses": responses, "saved_seq": seq, "submitted": done, "review": review(db, s) if done else None,
+        "responses": responses, "saved_seq": seq, "submitted": done, "review": rv,
     }
 
 

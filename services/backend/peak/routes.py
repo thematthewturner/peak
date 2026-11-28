@@ -22,7 +22,8 @@ def _item(db, item_id):
 @router.get("/items/next")
 def next_item(skill_id: str | None = None, difficulty: str | None = None, allow_seen: bool = False,
               user=Depends(authenticate), db=Depends(get_db)):
-    item = svc.next_item(db, user.id, skill_id=skill_id, difficulty=difficulty)
+    reserved = timed_svc.reserved_item_ids(db, user.id)  # never hand out a question from her running module
+    item = svc.next_item(db, user.id, skill_id=skill_id, difficulty=difficulty, exclude=reserved)
     if item:
         return {**svc.student_safe(item), "seen_before": False}
     if allow_seen:
@@ -33,6 +34,8 @@ def next_item(skill_id: str | None = None, difficulty: str | None = None, allow_
         q = select(Item).join(last, last.c.item_id == Item.id).where(Item.status == "verified", Item.benchmark_locked.is_(False))
         if skill_id:
             q = q.where(Item.skill_id == skill_id)
+        if reserved:
+            q = q.where(Item.id.not_in(list(reserved)))
         old = db.scalars(q.order_by(last.c.at).limit(1)).first()
         if old:
             return {**svc.student_safe(old), "seen_before": True}
@@ -74,11 +77,12 @@ def create_attempt(body: AttemptIn, user=Depends(authenticate), db=Depends(get_d
         )
     except svc.AttemptError as error:
         raise HTTPException(error.status, str(error)) from None
-    timed = bool(session and session.mode == "timed" and session.ended is None)  # after a module: normal reveal rules
     if created:
         from . import ticket_service  # evidence for any awaiting ticket on this skill
         ticket_service.apply_attempt(db, attempt, item)
-    return {"created": created, **svc.review(db, attempt, item, timed=timed)}
+    # One reveal decision (timed.review_attempt): also covers a replayed key for an older attempt on an item whose
+    # timed miss still awaits its cold retry.
+    return {"created": created, **timed_svc.review_attempt(db, attempt, item, session)}
 
 
 @router.get("/attempts/{attempt_id}/review")
@@ -95,8 +99,9 @@ def list_attempts(user=Depends(authenticate), db=Depends(get_db), limit: int = 5
     rows = db.scalars(
         select(Attempt).where(Attempt.user_id == user.id).order_by(Attempt.created.desc()).limit(min(limit, 200))
     ).all()
+    closed = timed_svc.closed_item_ids(db, user.id)  # in her running module, or a timed miss awaiting its retry
     return [
-        {"id": a.id, "item_id": a.item_id, "correct": a.correct, "confidence": a.confidence,
+        {"id": a.id, "item_id": a.item_id, "correct": None if a.item_id in closed else a.correct, "confidence": a.confidence,
          "elapsed_ms": a.elapsed_ms, "created": a.created}
         for a in rows
     ]

@@ -83,6 +83,8 @@ def choose_section(db, user_id: str, today: date) -> str:
 
 # ---- picking questions -----------------------------------------------------------------------
 def pick(db, user_id, *, section=None, skill_id=None, difficulty=None, exclude=(), avoid_families=()) -> Item | None:
+    from .timed import reserved_item_ids
+    exclude = set(exclude) | reserved_item_ids(db, user_id)  # never a question from her running timed module
     seen = select(Attempt.item_id).where(Attempt.user_id == user_id)
     q = (select(Item).join(Skill, Skill.id == Item.skill_id)
          .where(Item.status == "verified", Item.benchmark_locked.is_(False), Item.id.not_in(seen)))

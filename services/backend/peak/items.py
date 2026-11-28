@@ -125,10 +125,13 @@ def review(db, attempt: Attempt, item: Item, *, timed: bool) -> dict:
     }
 
 
-def next_item(db, user_id: str, *, skill_id: str | None = None, difficulty: str | None = None) -> Item | None:
+def next_item(db, user_id: str, *, skill_id: str | None = None, difficulty: str | None = None,
+              exclude=()) -> Item | None:
     """A verified, non-benchmark item this user has never attempted (first exposure), or None."""
     seen = select(Attempt.item_id).where(Attempt.user_id == user_id)
     q = select(Item).where(Item.status == "verified", Item.benchmark_locked.is_(False), Item.id.not_in(seen))
+    if exclude:
+        q = q.where(Item.id.not_in(list(exclude)))
     if skill_id:
         q = q.where(Item.skill_id == skill_id)
     if difficulty:
