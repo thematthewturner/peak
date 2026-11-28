@@ -19,6 +19,77 @@ export type Item = {
   choices: Record<string, string> | null;
   figures: string[];
 };
+export type Kind = "paced" | "micro" | "module" | "hard_m2";
+export type Stage = {
+  stage: 1 | 2 | 3 | 4 | 5 | 6;
+  name: string;
+  detail: string;
+  recommended: Kind;
+  sessions_at_stage: number;
+  recent_accuracy: number | null;
+  promote_rule: string;
+};
+export type Ladder = { math: Stage; rw: Stage };
+export type TimedResponse = {
+  answer: string | null;
+  flagged: boolean;
+  eliminated: string[];
+  elapsed_ms: number;
+  changes: number;
+};
+export type TimedItem = Item & { version: number; seen_before: boolean; cap_s: number | null };
+export type TimedModule = {
+  id: string;
+  section: "math" | "rw";
+  kind: Kind;
+  label: string;
+  seconds_total: number;
+  started_at: string;
+  deadline_at: string;
+  server_now: string;
+  per_item_cap_s: number | null;
+  pace: { target_s: number; nudge_s: number };
+  items: TimedItem[];
+  responses: Record<string, TimedResponse>;
+  saved_seq: number;
+  submitted: boolean;
+  review: ModuleReview | null;
+};
+export type ModuleReview = {
+  module_id: string;
+  total: number;
+  answered: number;
+  correct: number;
+  seconds_used: number;
+  by_domain: Record<string, { correct: number; total: number }>;
+  route_hint: { label: string; estimate: true } | null;
+  pacing: {
+    p50_s: number;
+    p90_s: number;
+    over_nudge: number;
+    blanks: number;
+    last_quarter_s_per_item: number;
+  };
+  items: {
+    n: number;
+    item_id: string;
+    attempt_id: string;
+    skill_id: string | null;
+    domain: string;
+    answer: string | null;
+    correct: boolean;
+    elapsed_ms: number;
+    flagged: boolean;
+    over_pace: boolean;
+    revealed: boolean;
+    key?: string[];
+    rationale?: string | null;
+    entry_error: string | null;
+    seen_before: boolean;
+    desmos_used: boolean;
+  }[];
+  stamina: { stage_before: number; stage_after: number; promoted: boolean; message: string };
+};
 export type AttemptResult = {
   created: boolean;
   attempt_id: string;
