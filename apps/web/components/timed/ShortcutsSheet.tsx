@@ -9,7 +9,8 @@ export default function ShortcutsSheet({ math, opener, onClose }: {
   onClose: () => void;
 }) {
   const layer = useFocusLayer(opener, "tr-shortcuts-trigger", "button");
-  const bindings = math ? KEYMAP : KEYMAP.filter(binding => !binding.keys.includes("⇧"));
+  // Desmos (⇧D) and the reference sheet (R) are Math-only, as on test day.
+  const bindings = math ? KEYMAP : KEYMAP.filter(binding => !binding.keys.includes("⇧") && !binding.keys.includes("R"));
   const groups = [...new Set(bindings.map(binding => binding.group))];
   return (
     <section {...layer} className="tr-popover tr-legend" id="tr-legend" role="dialog" aria-modal="true"

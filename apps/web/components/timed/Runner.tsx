@@ -267,7 +267,7 @@ export default function Runner({ module, initialState, api }: {
       }
       const currentItem = current.itemById[current.items[current.current]];
       handleKeyDown(event, current.popover, act, action => {
-        if (action.type === "TOGGLE_DESMOS") return math;
+        if (action.type === "TOGGLE_DESMOS" || action.type === "TOGGLE_REFERENCE") return math;  // Math-only tools, as on test day
         if (action.type === "SELECT" || action.type === "TOGGLE_ELIMINATOR") return currentItem?.format === "mc";
         return true;
       });
@@ -310,11 +310,11 @@ export default function Runner({ module, initialState, api }: {
             aria-controls={state.desmos.open ? "tr-desmos" : undefined} aria-keyshortcuts="Shift+D" onClick={toggleDesmos}>
             <Icon name="graph" /><span className="tr-tool__label">Desmos</span><kbd className="tr-k" aria-hidden="true">⇧D</kbd>
           </button>}
-          <button className="tr-tool" id="tr-ref-toggle" type="button" aria-haspopup="dialog" aria-expanded={state.reference}
+          {math && <button className="tr-tool" id="tr-ref-toggle" type="button" aria-haspopup="dialog" aria-expanded={state.reference}
             aria-controls={state.reference ? "tr-refsheet" : undefined} aria-keyshortcuts="R"
             onClick={event => act({ type: "TOGGLE_REFERENCE" }, event.currentTarget)}>
             <Icon name="reference" /><span className="tr-tool__label">Reference</span><kbd className="tr-k" aria-hidden="true">R</kbd>
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -356,7 +356,7 @@ export default function Runner({ module, initialState, api }: {
         onShortcuts={opener => act({ type: "TOGGLE_POPOVER", name: "legend" }, opener)}
         onBack={() => act({ type: "BACK" })} onNext={opener => act({ type: "NEXT" }, opener)} />
 
-      {state.reference && <ReferenceSheet opener={referenceOpener} inert={modal} onClose={() => act({ type: "TOGGLE_REFERENCE" })} />}
+      {math && state.reference && <ReferenceSheet opener={referenceOpener} inert={modal} onClose={() => act({ type: "TOGGLE_REFERENCE" })} />}
       {modal && <div className={`tr-layer-backdrop${finishOpen ? " tr-layer-backdrop--dim" : ""}`} aria-hidden="true"
         onClick={finishOpen ? undefined : closePopover} />}
       {finishOpen ? <FinishDialog state={state} expired={expired} busy={submission === "saving"} retrying={submission === "retrying"}
