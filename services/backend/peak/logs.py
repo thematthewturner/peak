@@ -107,6 +107,8 @@ def setup(service):
     _service = service
     # The local app's commands print results on stdout, so its console logs go to stderr.
     handler = logging.StreamHandler(sys.stderr if os.getenv("PEAK_LOCAL") == "1" else sys.stdout)
+    if os.getenv("PEAK_LOCAL") == "1":
+        handler.setLevel(logging.WARNING)  # the rotating file below keeps the INFO detail
     if config.LOG_FORMAT == "json":
         handler.setFormatter(JsonFormatter())
     else:

@@ -439,6 +439,9 @@ def main(argv=None):
 
     if args.command == "run":
         log.info(f"peak start {version()}", extra={"stage": "start"})
+        import atexit
+
+        atexit.register(lambda: log.info("peak stop", extra={"stage": "stop"}))  # Quit from the menu ends here too
         try:
             prepare(args.student)
             if not Path(os.environ["PEAK_WEB_DIR"], "index.html").exists():
@@ -465,7 +468,6 @@ def main(argv=None):
         else:
             open_window(url, window=True)
         server.should_exit = True
-        log.info("peak stop", extra={"stage": "stop"})
         return
 
     prepare(args.student)
