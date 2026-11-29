@@ -1,9 +1,17 @@
 """Seed rule cards (PRD s5.4b, s7): formulas missing from the reference sheet, grammar clusters,
 transition families and Desmos syntax. Cue cards from confirmed tickets are added at runtime."""
-from sqlalchemy import select
+import threading
+from collections import defaultdict
+
+from sqlalchemy import func, select, update
 
 from . import srs
-from .models import Card
+from .models import Card, CardReview
+
+SEEDED_KINDS = ("formula", "grammar", "transition", "desmos")
+# Two first-load requests (the sidebar count and the page) used to seed at the same time and create the deck twice.
+# Peak runs as one local process, so a lock serializes seeding; seed_cards also repairs decks that already doubled.
+_SEED_LOCK = threading.Lock()
 
 # Math is written in TeX between $...$ (inline) or $$...$$ (display) and rendered with KaTeX in the app.
 # `backticks` render monospace.
@@ -50,8 +58,38 @@ DESMOS = [
 ]
 
 
+def merge_duplicate_cards(db, user_id: str) -> int:
+    """Collapse seeded cards that exist more than once (same kind and front) into one. The copy with the most
+    reviews is kept, the others' reviews move to it, and the extra copies are removed. Returns cards removed."""
+    groups: dict[tuple[str, str], list[Card]] = defaultdict(list)
+    for c in db.scalars(select(Card).where(Card.user_id == user_id, Card.kind.in_(SEEDED_KINDS)).order_by(Card.id)):
+        groups[(c.kind, c.front)].append(c)
+    removed = 0
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        reviews = {c.id: db.scalar(select(func.count()).select_from(CardReview).where(CardReview.card_id == c.id)) or 0
+                   for c in group}
+        keep = max(group, key=lambda c: (reviews[c.id], c.due))
+        for c in group:
+            if c is keep:
+                continue
+            db.execute(update(CardReview).where(CardReview.card_id == c.id).values(card_id=keep.id))
+            db.delete(c)
+            removed += 1
+    if removed:
+        db.flush()
+    return removed
+
+
 def seed_cards(db, user_id: str) -> int:
     """Create missing cards and refresh the text of existing ones (FSRS state is kept). Returns cards created."""
+    with _SEED_LOCK:
+        return _seed_cards(db, user_id)
+
+
+def _seed_cards(db, user_id: str) -> int:
+    merge_duplicate_cards(db, user_id)
     cards = {c.front: c for c in db.scalars(select(Card).where(Card.user_id == user_id))}
     n = 0
     for kind, rows in (("formula", FORMULA), ("grammar", GRAMMAR), ("transition", TRANSITIONS), ("desmos", DESMOS)):
