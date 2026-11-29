@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import MathText from "@/components/MathText";
 import Shell from "@/components/Shell";
 import { useSession } from "@/lib/me";
 import type { Card } from "@/lib/types";
@@ -46,8 +47,8 @@ export default function Cards() {
             <button className="card flash" onClick={() => setShown((s) => !s)} aria-label="Flip card"
               aria-expanded={shown} aria-keyshortcuts="Space" aria-describedby={shown ? "card-front card-back" : "card-front"}>
               <span className="kind">{card.kind}</span>
-              <span className="front" id="card-front">{card.front}</span>
-              {shown ? <span className="back" id="card-back">{card.back}</span> : <span className="hint"><kbd className="kbd">Space</kbd> to flip</span>}
+              <span className="front" id="card-front">{card.kind === "your rule" ? card.front : <MathText text={card.front} />}</span>
+              {shown ? <span className="back" id="card-back">{card.kind === "your rule" ? card.back : <MathText text={card.back} />}</span> : <span className="hint"><kbd className="kbd">Space</kbd> to flip</span>}
             </button>
             {shown ? (
               <div className="row card-ratings">

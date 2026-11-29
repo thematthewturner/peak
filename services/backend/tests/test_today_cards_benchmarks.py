@@ -75,3 +75,68 @@ def test_session_ownership(clients):
     assert parent.post(f"/api/sessions/{sid}/end", json={"usefulness": 4}).status_code == 404
     assert student.post(f"/api/sessions/{sid}/end", json={"usefulness": 4}).status_code == 200
     assert json.dumps(student.get("/api/benchmarks").json())
+
+
+def test_card_text_refresh_keeps_schedule(db):
+    from sqlalchemy import select
+    from peak.cards_seed import FORMULA, seed_cards
+    from peak.db import User
+    db.add(User(id="u9", username="s9", password_hash="x", role="student"))
+    db.commit()
+    db.add(Card(user_id="u9", kind="formula", front="Slope through (x1,y1),(x2,y2)", back="m = (y2 - y1)/(x2 - x1)",
+                state='{"due":"keep"}', due="2027-01-01"))
+    db.add(Card(user_id="u9", kind="formula", front="Distance between two points", back="d = sqrt(...)", state="{}", due="2027-02-02"))
+    db.commit()
+    created = seed_cards(db, "u9")
+    cards = {c.front: c for c in db.scalars(select(Card).where(Card.user_id == "u9"))}
+    assert created == len(cards) - 2  # the two existing cards were updated, not duplicated
+    slope = cards["Slope through $(x_1, y_1)$ and $(x_2, y_2)$"]
+    assert slope.due == "2027-01-01" and slope.state == '{"due":"keep"}' and "\\dfrac" in slope.back
+    assert "\\sqrt" in cards["Distance between two points"].back and cards["Distance between two points"].due == "2027-02-02"
+    assert seed_cards(db, "u9") == 0 and all("$" in b for _, b in FORMULA)
+
+
+def test_seeding_twice_never_doubles_the_deck(clients, db):
+    from sqlalchemy import func, select
+
+    from peak.cards_seed import seed_cards
+
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    seed_cards(db, uid)
+    first = db.scalar(select(func.count()).select_from(Card).where(Card.user_id == uid))
+    seed_cards(db, uid)
+    assert db.scalar(select(func.count()).select_from(Card).where(Card.user_id == uid)) == first
+
+
+def test_a_doubled_deck_is_merged_keeping_the_reviewed_copy_and_its_history(clients, db):
+    from sqlalchemy import func, select
+
+    from peak import srs
+    from peak.cards_seed import seed_cards
+    from peak.models import CardReview
+
+    _, student = clients
+    uid = student.get("/api/me").json()["id"]
+    seed_cards(db, uid)
+    originals = db.scalars(select(Card).where(Card.user_id == uid)).all()
+    n = len(originals)
+    # The old first-load race: every seeded card created twice, with v1's plain-text back on one copy.
+    copies = [Card(user_id=uid, kind=c.kind, front=c.front, back="x = (-b ± sqrt(b^2 - 4ac)) / 2a", state=srs.new_state())
+              for c in originals]
+    db.add_all(copies)
+    db.commit()
+    reviewed = next(c for c in copies if c.front == "Quadratic formula")
+    db.add_all([CardReview(card_id=reviewed.id, rating=3), CardReview(card_id=reviewed.id, rating=4)])
+    original_quad = next(c for c in originals if c.front == "Quadratic formula")
+    db.add(CardReview(card_id=original_quad.id, rating=3))
+    db.commit()
+
+    seed_cards(db, uid)
+    db.expire_all()
+    cards = db.scalars(select(Card).where(Card.user_id == uid)).all()
+    assert len(cards) == n
+    quad = next(c for c in cards if c.front == "Quadratic formula")
+    assert quad.id == reviewed.id  # the copy she reviewed most survives, with its schedule
+    assert "\\sqrt" in quad.back  # and its text is refreshed to the typeset version
+    assert db.scalar(select(func.count()).select_from(CardReview).where(CardReview.card_id == quad.id)) == 3
