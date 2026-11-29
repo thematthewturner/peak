@@ -1,26 +1,34 @@
 # Status
 
-Branch `claude/stoic-wright-1rqvuu`. Backend: 114 tests; web: typecheck, lint, 3 unit tests, production build,
-and a Playwright run of the full learner flow.
+**Peak is a local Mac app** (see `docs/MAC.md`). One process on 127.0.0.1 serves the screens (a static export) and
+the data (SQLite in `~/Library/Application Support/Peak`). The hosted path in `docs/LAUNCH.md` is dormant.
 
-| WP | Scope | State |
-| --- | --- | --- |
-| P0 | Belay PR: edge proxy split | Owner action. Not started. See `docs/DEPLOYMENT.md`. |
-| P1 | Bootstrap from Belay | Done in repo: auth, budget (`parse_with_receipt`), logging, worker lease/drain, photo normalizer, upload admission, compose project, deploy/backup/ops scripts, CI. Not deployed. |
-| P2 | Exam, taxonomy, schema | Done: 29 official skills (87 cells) plus 12 seeded micro-skills, 26 tables, additive migration. CLI accounts via `peak.manage`. |
-| P3 | Upload, fingerprint, render, segment | Done (`peak.corpus.ingest`, parent-only upload route). |
-| P4 | Extraction and verification | Partial: verification checks and injected extractor are done. **Model extractor job + review UI not built.** Question Bank JSONL import is done (`peak.qbank`) but untested against real data. |
-| P5 | Item store, student-safe render, player, entry validator | Done (server and web). |
-| P6 | Attempts, benchmarks, form ledger | Done except screenshot intake. |
-| P7 | Review, diagnosis, ticket ladder | Done: cold-retry gate, deterministic cause proposal, ladder state machine with persistence. |
-| P8 | Priority, composer, Today, school throttle | Done. |
-| P9 | FSRS rule cards | Done (API + phone-friendly page). 30 cards seeded. |
-| P10 | Progress, weekly digest, export | Progress page only. Digest and export not built. |
-| P11 | Scratch-work pipeline | Not started (needs Belay's read/confirm/feedback jobs ported). |
-| P12+ | Templates, timed runner, generated R&W, tutor PDF | Not started. **Timed runner (P14) must ship by May 15, 2027.** |
+## v2 "Test-ready" (built; plan and model routing in `docs/V2.md`)
+- **Timed** (`/timed`): a stamina ladder per section (untimed → paced → micro-set → full module → Hard Module 2 →
+  Bluebook) that recommends the next step, and starts any of them
+- **Runner**: module assembled to the official blueprint (22 Math / 27 R&W, domain mix, R&W in official order, Hard
+  Module 2 hardest first), server-held clock that survives a reload, hideable timer with a calm 5-minute state,
+  eliminator, flag for review, question menu, Desmos panel (embedded with `NEXT_PUBLIC_DESMOS_API_KEY`, else a link to
+  the College Board Desmos), reference sheet with drawings, a 90-second "flag it and move on" nudge, full keyboard
+  control; answers buffered in IndexedDB and saved every 5 s
+- **Module review**: counts, by-domain, pacing (p50/p90, over-nudge, blanks, last-quarter pace), per-question times;
+  no scaled score; a missed question still needs its cold retry before its answer shows; results feed fixes as
+  unlabeled mixed-set evidence
+- **Math templates** (`peak/templates/`): 10 families in her weak cells (vertex value, exponential base rate, hidden
+  powers, sum/product of roots, discriminant, extraneous roots, linear-system constants, stacked percents, circle
+  standard form, cofunctions). Each instance is verified by SymPy before it is stored; `python -m peak.templates audit
+  --n 200` checks 2,000 instances. They fill a cell only when no unseen official question is left, and a family never
+  closes its own fix. Algebra and Desmos solution tabs with a "faster here" tag
+- **Study day**: every day-based rule uses her time zone (`APP_TIMEZONE`), so evening study is dated correctly
+- **Mac**: the Dock shows Peak's name and icon
 
-## Known gaps
-- Never run against the real Question Bank export (it lives on the owner's machine).
-- Postgres path is only exercised in CI (`alembic check` + the suite); local runs use SQLite.
-- No admin review UI for items in `review` status.
-- No Playwright specs committed; the browser run was done ad hoc.
+## v1 (built)
+- Today, guided sessions, practice with cold retry and two-tap diagnosis, Fixes ladder, FSRS rule cards,
+  Progress with the clean Bluebook trend, the local launcher and `scripts/install-mac-app.sh`
+
+## Next
+- Desmos API key and terms (PRD D4); until then the runner links out to the College Board Desmos
+- Run the key check on the real bank; parent digest; scratch-work photos (F11); generated R&W items (F15)
+- 15 more math families (P16); FSRS math cards that render a fresh template variant (F13)
+
+Earlier hosted-launch notes are kept in git history and `docs/LAUNCH.md`.

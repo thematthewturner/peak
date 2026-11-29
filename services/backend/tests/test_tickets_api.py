@@ -1,7 +1,8 @@
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sqlalchemy import select
 
+from peak.db import study_day
 from peak.models import Attempt, Ticket
 from tests.test_items_api import make_item
 
@@ -54,7 +55,7 @@ def test_full_ladder_through_api(clients, db):
     assert state() == "RETRY_DUE"
     # Move the repair into the past so later attempts count.
     row = db.get(Ticket, t["id"])
-    row.repaired_at = (date.today() - timedelta(days=8)).isoformat()
+    row.repaired_at = (study_day() - timedelta(days=8)).isoformat()
     db.commit()
     post(student, same, "key-30003", "B")
     db.expire_all()

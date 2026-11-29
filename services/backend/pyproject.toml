@@ -18,6 +18,10 @@ dependencies = [
   "fsrs>=5.0",
 ]
 
+[project.optional-dependencies]
+# A native Mac window (the system's own WebKit). Without it, Peak opens in the default browser.
+mac = ["pywebview>=5.0"]
+
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.6"]
 
@@ -27,6 +31,7 @@ include = ["peak*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["real_templates: let peak.timed use the real template supply"]
 
 [tool.ruff]
 line-length = 110

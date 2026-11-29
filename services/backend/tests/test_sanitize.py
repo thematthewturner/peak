@@ -46,3 +46,9 @@ def test_svg_style_keeps_only_safe_properties():
 def test_svg_unbalanced_tags_are_closed_and_text_stays_in_html_context():
     out = sanitize_html("<p>a</p><svg><g><rect/>")
     assert out.count("<svg") == out.count("</svg>") == 1 and out.endswith("</g></svg>") is True
+
+
+def test_blank_marker_keeps_screen_reader_only_class():
+    out = sanitize_html('<span aria-hidden="true">______</span><span class="sr-only">blank</span><span class="x" onclick="y">z</span>')
+    assert '<span aria-hidden="true">______</span><span class="sr-only">blank</span>' in out
+    assert 'class="x"' not in out and "onclick" not in out

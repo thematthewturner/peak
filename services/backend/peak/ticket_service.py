@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date
 
 from sqlalchemy import select
 
 from . import tickets as ladder
+from .db import study_day
 from .diagnose import AttemptFacts, Diagnosis, diagnose
 from .exam import Section
 from .models import Attempt, Item, Skill, Ticket, TicketEvidence
@@ -16,7 +17,7 @@ OPEN_STATES = (ladder.State.RETRY_DUE, ladder.State.TRANSFER_DUE, ladder.State.C
 
 
 def _day(iso: str | None) -> date | None:
-    return datetime.fromisoformat(iso).date() if iso else None
+    return study_day(iso) if iso else None
 
 
 def family_of(item: Item) -> str:
@@ -48,6 +49,9 @@ def propose(db, attempt: Attempt, item: Item, *, cold_retry_correct: bool | None
             requested_quantity_flag: bool = False) -> Diagnosis:
     skill = db.get(Skill, item.skill_id) if item.skill_id else None
     flags = json.loads(attempt.flags or "{}")
+    from .templates import REQUESTED_QUANTITY_TRAPS, trap_for  # a template knows which wrong answer is which
+
+    requested_quantity_flag = requested_quantity_flag or trap_for(item, attempt.answer) in REQUESTED_QUANTITY_TRAPS
     facts = AttemptFacts(
         correct=bool(attempt.correct), confidence=attempt.confidence,
         section=Section(skill.section) if skill else Section.MATH, domain=skill.domain if skill else "algebra",
@@ -58,7 +62,8 @@ def propose(db, attempt: Attempt, item: Item, *, cold_retry_correct: bool | None
     return diagnose(facts)
 
 
-def open_ticket(db, attempt: Attempt, item: Item, cause: Cause, micro_skill: str | None = None) -> Ticket:
+def open_ticket(db, attempt: Attempt, item: Item, cause: Cause, micro_skill: str | None = None,
+                rule: str | None = None) -> Ticket:
     """Idempotent per origin attempt. 'Careless' is never terminal: a micro-skill/cue is required."""
     existing = db.scalar(select(Ticket).where(Ticket.origin_attempt_id == attempt.id))
     if existing:
@@ -73,9 +78,17 @@ def open_ticket(db, attempt: Attempt, item: Item, cause: Cause, micro_skill: str
     ticket = Ticket(
         user_id=attempt.user_id, skill_id=item.skill_id, origin_attempt_id=attempt.id, cause=cause.value,
         micro_skill=micro_skill, cue=cue, state=ladder.State.OPEN.value,
-        timing_required=cause == Cause.PACING,
+        timing_required=cause == Cause.PACING, rule=(rule or "").strip()[:200] or None,
     )
     db.add(ticket)
+    if ticket.rule:
+        # Her own rule becomes a spaced-retrieval card: she recalls it, then sees what she wrote.
+        from . import srs
+        from .models import Card, Skill
+        skill = db.get(Skill, item.skill_id)
+        label = next((m.label for m in MICRO_SKILLS if m.key == micro_skill), None) or (skill.skill if skill else "this skill")
+        db.add(Card(user_id=attempt.user_id, kind="your rule", skill_id=item.skill_id,
+                    front=f"Your rule for: {label}", back=ticket.rule, state=srs.new_state()))
     db.commit()
     return ticket
 
