@@ -182,3 +182,12 @@ def test_local_console_logs_carry_no_error_messages(monkeypatch, capsys):
     finally:
         root.handlers[:], root.level = saved, level
     assert "ValueError" in err and "2x + 3" not in err
+
+
+def test_each_backup_is_one_self_contained_file(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    saved = Path(run("backup", home=home, tmp_path=tmp_path).stdout.strip())
+    assert not Path(f"{saved}-wal").exists() and not Path(f"{saved}-shm").exists()
+    with sqlite3.connect(saved) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"

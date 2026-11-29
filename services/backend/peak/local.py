@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import secrets
 import socket
@@ -207,6 +208,7 @@ def backup(home: Path, keep: int = 14, prefix: str = "peak") -> Path:
     src, dst = sqlite3.connect(home / "peak.db"), sqlite3.connect(target)
     try:
         src.backup(dst)
+        dst.execute("PRAGMA journal_mode=DELETE")  # one self-contained file: no -wal/-shm beside each backup
     except BaseException:
         dst.close()
         target.unlink(missing_ok=True)
@@ -217,7 +219,8 @@ def backup(home: Path, keep: int = 14, prefix: str = "peak") -> Path:
     if _quick_check(target) != "ok":
         raise sqlite3.DatabaseError("the backup copy failed its integrity check")
     for old in sorted(folder.glob("peak-*.db"))[:-keep]:
-        old.unlink()
+        for path in (old, Path(f"{old}-wal"), Path(f"{old}-shm")):
+            path.unlink(missing_ok=True)
     return target
 
 
@@ -274,7 +277,9 @@ def open_window(url: str, *, window: bool) -> None:
         except ImportError:
             webview = None
         if webview is not None:
-            webview.create_window("Peak", url, width=1240, height=820, min_size=(960, 640))
+            window_ = webview.create_window("Peak", url, width=1240, height=820, min_size=(960, 640))
+            # Quitting from the menu ends the process without Python's exit hooks, so log the stop here.
+            window_.events.closed += lambda: logging.getLogger("peak.local").info("peak stop", extra={"stage": "stop"})
             _brand_mac_app()
             webview.start()
             return
@@ -487,8 +492,6 @@ def main(argv=None):
             return
     port = free_port(args.port) if args.command == "run" else args.port
     token = configure(home, port)
-
-    import logging
 
     from . import logs
 
