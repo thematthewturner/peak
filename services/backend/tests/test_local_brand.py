@@ -37,3 +37,30 @@ def test_brand_mac_app_sets_name_when_icons_are_missing(monkeypatch, tmp_path, c
     bundle_info.setObject_forKey_.assert_called_once_with("Peak", "CFBundleName")
     appkit.NSImage.alloc.assert_not_called()
     assert capsys.readouterr() == ("", "")
+
+
+
+def test_a_failing_template_refresh_never_blocks_launch(monkeypatch, capsys):
+    import importlib
+
+    import peak.local as local
+
+    materialize = importlib.import_module("peak.templates.materialize")
+
+    def boom(db):
+        raise RuntimeError("family bug")
+
+    class FakeDb:
+        rolled_back = committed = False
+
+        def commit(self):
+            self.committed = True
+
+        def rollback(self):
+            self.rolled_back = True
+
+    monkeypatch.setattr(materialize, "refresh_all", boom)
+    db = FakeDb()
+    assert local.refresh_templates(db) is False
+    assert db.rolled_back and not db.committed
+    assert "template refresh skipped (RuntimeError)" in capsys.readouterr().err

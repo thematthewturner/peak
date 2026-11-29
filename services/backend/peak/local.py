@@ -80,14 +80,26 @@ def prepare(student: str) -> None:
 
     with SessionLocal() as db:
         seed_skills(db)
-        from .templates.materialize import refresh_all
-
-        refresh_all(db)  # template rows made by an older family version get today's keys and paths
-        db.commit()
+        refresh_templates(db)
         if not db.scalar(select(User).where(User.username == student)):
             # Opening Peak uses the launcher's one-time token; this password is random and never shown.
             db.add(User(username=student, role="student", password_hash=passwords.hash(secrets.token_urlsafe(24))))
             db.commit()
+
+
+def refresh_templates(db) -> bool:
+    """Give template rows made by an older family version today's keys and paths. Best effort: a content refresh
+    must never stop Peak from opening, so a failure rolls back and is reported without item content."""
+    from .templates.materialize import refresh_all
+
+    try:
+        refresh_all(db)
+        db.commit()
+        return True
+    except Exception as error:
+        db.rollback()
+        print(f"Peak: template refresh skipped ({type(error).__name__})", file=sys.stderr)
+        return False
 
 
 def counts() -> dict:
