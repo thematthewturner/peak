@@ -80,10 +80,10 @@ export default function Today() {
   ].filter(Boolean);
 
   return (
-    <Shell me={me} api={api} onKey={onKey}>
+    <Shell me={me} api={api} onKey={onKey} onStartToday={start}>
       <Topo />
       <div className="view today">
-        <div className="hello">
+        <div className="hello page-head">
           <p className="sub">{days} days to June 5 · {new Date().toLocaleDateString("en-US", { weekday: "long" })}</p>
           <h1 className="title">{greeting()}{me ? `, ${capitalize(me.username)}` : ""}</h1>
         </div>

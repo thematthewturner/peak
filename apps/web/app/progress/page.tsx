@@ -96,10 +96,10 @@ export default function Progress() {
   return (
     <Shell me={me} api={api}>
       <div className="view">
-        <div>
+        <header className="page-head">
           <h1 className="title">Progress</h1>
           <p className="sub">Clean Bluebook results are the trend that counts: an unseen form, one sitting, no help. Use the median of your last two or three, not the best.</p>
-        </div>
+        </header>
         {pts.length > 0 ? <Chart points={pts} /> : <p className="banner">No scores yet. Start with your October PSAT below: 620 Reading and Writing, 500 Math. Fix the date if you know the exact day.</p>}
         <div className="stats">
           <div className="stat"><b>{latest ? Math.max(0, 1400 - latest.v) : "–"}</b><span>points to the 1400 line</span></div>

@@ -1,9 +1,14 @@
 "use client";
 import type { Solved as SolvedItem } from "@/lib/types";
 
+/** Items imported before the sanitizer kept classes show a blank as `______</span><span>blank</span>`; hide that word visually. */
+export function fixBlanks(html: string): string {
+  return html.replace(/(_{3,}<\/span>)<span>blank<\/span>/g, '$1<span class="sr-only">blank</span>');
+}
+
 export function Html({ html, className = "" }: { html: string | null | undefined; className?: string }) {
   // Item HTML is sanitized to an allowlist when it is imported; this renders that safe subset.
-  return html ? <div className={`html ${className}`} dangerouslySetInnerHTML={{ __html: html }} /> : null;
+  return html ? <div className={`html ${className}`} dangerouslySetInnerHTML={{ __html: fixBlanks(html) }} /> : null;
 }
 
 export function ItemFigures({ figures, className }: { figures: string[]; className?: string }) {

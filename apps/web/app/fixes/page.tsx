@@ -37,10 +37,10 @@ export default function Fixes() {
   return (
     <Shell me={me} api={api}>
       <div className="view">
-        <div>
+        <header className="page-head">
           <h1 className="title">Fixes</h1>
           <p className="sub">Each miss climbs five rungs: re-attempt at 2 days, a fresh question at a week, a final check at 3 weeks. Only fresh questions count as proof.</p>
-        </div>
+        </header>
         {rows && rows.length === 0 && <p className="sub">No fixes yet. When you miss a question in Practice and name what happened, it shows up here.</p>}
         <div>
           {list.map((t) => {
