@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date
 
 from sqlalchemy import select
 
 from . import tickets as ladder
+from .db import study_day
 from .diagnose import AttemptFacts, Diagnosis, diagnose
 from .exam import Section
 from .models import Attempt, Item, Skill, Ticket, TicketEvidence
@@ -16,7 +17,7 @@ OPEN_STATES = (ladder.State.RETRY_DUE, ladder.State.TRANSFER_DUE, ladder.State.C
 
 
 def _day(iso: str | None) -> date | None:
-    return datetime.fromisoformat(iso).date() if iso else None
+    return study_day(iso) if iso else None
 
 
 def family_of(item: Item) -> str:

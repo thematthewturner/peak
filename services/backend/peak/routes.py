@@ -6,7 +6,7 @@ from sqlalchemy import select
 from . import items as svc
 from . import timed as timed_svc
 from .auth import authenticate
-from .db import get_db
+from .db import get_db, study_day
 from .models import Attempt, Item, Session
 
 router = APIRouter(prefix="/api")
@@ -195,14 +195,13 @@ def repair_start(ticket_id: str, body: RepairIn, user=Depends(authenticate), db=
 def repair_complete(ticket_id: str, user=Depends(authenticate), db=Depends(get_db)):
     t = _own_ticket(db, user, ticket_id)
     try:
-        return _ticket(tsvc.complete_repair(db, t, date.today()))
+        return _ticket(tsvc.complete_repair(db, t, study_day()))
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
 
 
 # ---- sessions, today, cards, benchmarks, school tests ---------------------------------------
 import json  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
 
 from sqlalchemy import func  # noqa: E402
 
@@ -213,7 +212,7 @@ from .models import Benchmark, Card, CardReview, Event, Plan, SchoolTest, Skill 
 
 
 def _today() -> date:
-    return datetime.now(timezone.utc).date()
+    return study_day()
 
 
 class SessionIn(BaseModel):

@@ -27,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import items as item_svc
 from .db import now as db_now
+from .db import study_day
 from .exam import DOMAIN_SHARES, ITEM_CAP_SECONDS, MODULES, Section
 from .models import Attempt, Benchmark, Event, Item, Session, Skill
 from .taxonomy import DOMAINS, OFFICIAL_SKILLS, skill_id as make_skill_id
@@ -909,7 +910,7 @@ def _groups(db, user_id: str, section: str) -> dict[int, list[tuple[str, int, in
         elif s and s.mode == "timed":
             continue
         else:  # untimed practice: a guided session, or loose practice grouped by day
-            key, when = (1, sid or f"day:{created[:10]}"), created
+            key, when = (1, sid or f"day:{study_day(created).isoformat()}"), created
         g = acc.setdefault(key, [when, 0, 0])
         g[0] = min(g[0], when)
         g[1] += bool(correct)
