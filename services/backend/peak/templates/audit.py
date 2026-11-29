@@ -16,7 +16,7 @@ from ..db import Base
 from ..models import Item
 from ..seed import seed_skills
 from . import REGISTRY, get
-from .base import generic_problems
+from .base import authored_path_problems, generic_problems, without_answer_line
 from .materialize import build, materialize
 
 
@@ -91,7 +91,8 @@ def audit(n: int = 200, families: list[str] | None = None) -> list[Row]:
                     # Re-verify the stored row, independently of the in-memory render.
                     params = json.loads(item.content)["template"]["params"]
                     again = rendered_from(item)
-                    problems = generic_problems(fam, again) + fam.verify(params, again)
+                    problems = (generic_problems(fam, again) + authored_path_problems(without_answer_line(again))
+                                + fam.verify(params, again))
                     if problems:
                         _classify(row, problems)
                         continue

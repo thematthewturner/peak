@@ -86,6 +86,7 @@ export type ModuleReview = {
     revealed: boolean;
     key?: string[];
     rationale?: string | null;
+    solutions?: Solution[] | null; // template items, once revealed
     entry_error: string | null;
     seen_before: boolean;
     desmos_used: boolean;
@@ -139,7 +140,7 @@ export type GuidedPlan = {
   only_skill: string | null; blocks: BlockInfo[]; steps: Step[]; done_items?: string[]; ended?: string | null;
 };
 export type Preview = Omit<GuidedPlan, "id" | "steps"> & { questions: number };
-export type Solved = Item & { key: string[]; rationale: string | null };
+export type Solved = Item & { key: string[]; rationale: string | null; solutions?: Solution[] | null };
 export type Stats = {
   domains: Record<string, { section: string; attempts: number; correct: number }>;
   skills: Record<string, { attempts: number; correct: number; last: string | null; recent_accuracy: number | null }>;

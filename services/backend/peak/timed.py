@@ -96,13 +96,14 @@ def attempt_key(session_id: str, item_id: str) -> str:
 
 
 # ---- W3 hook ---------------------------------------------------------------------------------
-def template_supply(db, user_id: str, *, skill_id: str, difficulty: str, n: int, exclude: set[str]) -> list[Item]:
+def template_supply(db, user_id: str, *, skill_id: str, difficulty: str, n: int, exclude: set[str],
+                    formats: dict[str, int] | None = None) -> list[Item]:
     """Up to `n` persisted, verified template Items (origin="template") for this skill and difficulty that this user
-    hasn't attempted, none of them in `exclude` (PRD F12). The assembler calls it only when a blueprint cell has no
-    unseen official item left, and re-checks every item it gets (verified, unlocked, right domain)."""
+    hasn't attempted, none of them in `exclude` (PRD F12), at most formats[f] of each format when given. The assembler
+    calls it only when a blueprint cell has no unseen official item left, and re-checks every item it gets."""
     from .templates.supply import template_supply as supply
 
-    return supply(db, user_id, skill_id=skill_id, difficulty=difficulty, n=n, exclude=exclude)
+    return supply(db, user_id, skill_id=skill_id, difficulty=difficulty, n=n, exclude=exclude, formats=formats)
 
 
 # ---- assembly --------------------------------------------------------------------------------
@@ -307,18 +308,26 @@ class _Assembler:
         # Unseen items, planned together with the seen pool so a repeat can still cover what they can't.
         joint = _allocate(short(), [supply(self.unseen), supply(self.seen)])
         tier(self.unseen, False, {(c, d): k for (t, c, d), k in joint.items() if t == 0})
-        for cell in list(short()):  # then W3 template items
-            for sid in self._skills_weakest_first(domain):
-                need = quota[cell][0] - got[cell]["n"]
-                if need <= 0:
-                    break
-                for it in template_supply(self.db, self.user_id, skill_id=sid, difficulty=cell, n=need,
-                                          exclude=set(self.used))[:need]:
-                    if (not isinstance(it, Item) or it.id in self.used or not item_svc.servable(it, purpose="timed")
-                            or self.domain_of.get(it.skill_id) != domain
-                            or (it.difficulty or "medium") not in self.allowed):
-                        continue
-                    add(it, cell, cell, "template")
+        for cell in list(short()):  # then W3 template items: the cell's numeric/MC split first, then anything
+            for strict in ((True, False) if self.section == "math" else (False,)):
+                for sid in self._skills_weakest_first(domain):
+                    need = quota[cell][0] - got[cell]["n"]
+                    if need <= 0:
+                        break
+                    formats = None
+                    if strict:
+                        numeric_left = max(0, quota[cell][1] - got[cell]["numeric"])
+                        formats = {"numeric": numeric_left, "mc": max(0, need - numeric_left)}
+                    for it in template_supply(self.db, self.user_id, skill_id=sid, difficulty=cell, n=need,
+                                              exclude=set(self.used), formats=formats)[:need]:
+                        if (not isinstance(it, Item) or it.id in self.used or not item_svc.servable(it, purpose="timed")
+                                or self.domain_of.get(it.skill_id) != domain
+                                or (it.difficulty or "medium") not in self.allowed
+                                or (formats is not None and formats.get(it.format, 0) <= 0)):
+                            continue
+                        if formats is not None:
+                            formats[it.format] -= 1
+                        add(it, cell, cell, "template")
         # last resort: seen before (flagged, never a first exposure)
         tier(self.seen, True, {(c, d): k for (_, c, d), k in _allocate(short(), [supply(self.seen)]).items()})
 
@@ -584,6 +593,7 @@ def _record(db, *, user_id: str, session_id: str, item: Item, answer: str | None
         user_id=user_id, session_id=session_id, item_id=item.id, item_version=item.version,
         first_exposure=not item_svc.has_attempt(db, user_id, item.id), answer=answer or None, correct=bool(correct),
         confidence=None, elapsed_ms=elapsed_ms, flags=json.dumps(flags), idempotency_key=key,
+        params=json.dumps(item_svc.attempt_params(item)),
         created=at.isoformat(timespec="microseconds"),
     )
     db.add(attempt)
@@ -836,6 +846,8 @@ def review(db, s: Session) -> dict:
         }
         if rv["revealed"]:
             row["key"], row["rationale"] = rv["key"], rv["rationale"]
+            if rv.get("solutions"):  # template items: both paths, only once the row is revealed
+                row["solutions"] = rv["solutions"]
         out.append(row)
         d = by_domain.setdefault(e["domain"], {"correct": 0, "total": 0})
         d["correct"] += row["correct"]

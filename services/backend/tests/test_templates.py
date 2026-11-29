@@ -118,7 +118,8 @@ def test_failed_verification_is_never_stored_or_served(db, monkeypatch, clients)
     monkeypatch.setattr(type(fam), "verify", lambda self, p, r: ["independent check disagrees"])
     assert materialize(db, fam.name, 3) is None
     assert template_supply(db, user_id(clients), skill_id=fam.skill_id, difficulty="medium", n=3) == []
-    assert db.scalar(select(func.count()).select_from(Item).where(Item.origin == "template")) == 0
+    servable = select(func.count()).select_from(Item).where(Item.origin == "template", Item.status == "verified")
+    assert db.scalar(servable) == 0  # at most a non-servable search cursor is left
 
 
 def test_a_verifier_that_crashes_fails_closed(monkeypatch):
@@ -220,6 +221,7 @@ def test_solutions_are_revealed_with_the_key_never_before(clients, db):
     seed_skills(db)
     _, student = clients
     item = materialize(db, "quad_vertex_value", 2)
+    db.commit()  # materialize joins the caller's transaction; the API reads committed rows
     key = json.loads(item.key)[0]
     wrong = next(L for L in "ABCD" if L != key)
     first = student.post("/api/attempts", json={"item_id": item.id, "idempotency_key": "t-reveal-1", "answer": wrong,
@@ -235,6 +237,7 @@ def test_the_requested_quantity_trap_names_the_cause(clients, db):
     seed_skills(db)
     _, student = clients
     item = materialize(db, "quad_vertex_value", 1)
+    db.commit()
     traps = json.loads(item.content)["distractor_traps"]
     letter = next(L for L, t in traps.items() if t == "requested_quantity")
     assert trap_for(item, letter) == "requested_quantity" and trap_for(item, json.loads(item.key)[0]) is None
@@ -285,3 +288,211 @@ def test_attempts_table_untouched_by_supply(clients, db):
     seed_skills(db)
     template_supply(db, user_id(clients), skill_id=get("hidden_powers").skill_id, difficulty="hard", n=2)
     assert db.scalar(select(func.count()).select_from(Attempt)) == 0
+
+
+# ---- regressions from the cross-vendor review (Codex Astra, merge f057dc9) ------------------------
+def test_long_terminating_decimal_accepts_its_grid_forms():
+    """P1: 91/8 = 11.375 doesn't fit five characters, so 11.38 (rounded) and 11.37 (truncated) must be keys."""
+    assert tb.entry_forms(tb.sp.Rational(91, 8)) == ["91/8", "11.38", "11.37"]
+    assert tb.entry_forms(tb.sp.Rational(-91, 8)) == ["-91/8", "-11.38", "-11.37"]
+    item = Item(format="numeric", key=json.dumps(build("linear_system_constant", 5).rendered["key"]))
+    assert all(item_svc.grade(item, e) == (True, None) for e in ("91/8", "11.37", "11.38"))
+    assert item_svc.grade(item, "11.4") == (False, None)
+
+
+def test_an_invalid_alternate_key_fails_verification():
+    """An alternate key must be the exact value or a permitted rounding/truncation: ['7/3', '2'] is rejected."""
+    R = tb.sp.Rational
+    inst = build("sum_product_roots", 1)
+    bad = {**inst.rendered, "key": ["7/3", "2"]}
+    assert tb.check_numeric(bad, R(7, 3))
+    assert any("disagree" in p for p in tb.generic_problems(get("sum_product_roots"), bad))
+    assert tb.check_numeric({**inst.rendered, "key": tb.entry_forms(R(7, 3))}, R(7, 3)) == []
+
+
+@pytest.mark.parametrize("name", FAMILIES)
+def test_every_path_ends_on_an_explicit_answer_step(name):
+    """Each path's LAST step states the answer (choice letter and text, or the entry). A path that stops at a
+    boundary is caught even when the key's digits appear earlier (discriminant_k seed 14: the 4 in b^2 - 4ac)."""
+    inst = build(name, 14)
+    for sol in inst.rendered["solutions"]:
+        assert tb.plain_text(sol["steps"][-1]).startswith("Answer:")
+    # Without the display line, the authored method itself still concludes with the key (discriminant_k seed 14
+    # used to stop at the boundary 3 with key 4).
+    assert tb.authored_path_problems(tb.without_answer_line(inst.rendered)) == []
+
+
+def test_fingerprint_ignores_c2_in_the_infinitely_many_variant():
+    fam = get("linear_system_constant")
+    a, b2 = build(fam, 262), build(fam, 337)
+    assert a.params["mode"] == b2.params["mode"] == "many" and a.params["c2"] != b2.params["c2"]
+    assert a.rendered["stem"] == b2.rendered["stem"] and fam.fingerprint(a.params) == fam.fingerprint(b2.params)
+
+
+def test_the_worked_example_is_never_the_question_she_is_on(clients, db):
+    seed_skills(db)
+    uid, (_, student) = user_id(clients), clients
+    sid = get("circle_standard_form").skill_id
+    active = session_plan.pick(db, uid, skill_id=sid)  # what she's answering (no attempt yet)
+    db.commit()
+    ex = student.post(f"/api/skills/{sid}/example", json={"idempotency_key": "ex-regress-1", "item_id": active.id}).json()
+    assert ex["id"] != active.id and ex["key"] and [s["path"] for s in ex["solutions"]] == ["algebra", "desmos"]
+    db.expire_all()
+    worked = db.scalar(select(Attempt).where(Attempt.idempotency_key == "ex-regress-1"))
+    assert json.loads(worked.params) == json.loads(db.get(Item, ex["id"]).content)["template"]["params"]
+
+
+def test_supply_resumes_past_duplicate_seeds(clients, db):
+    """Easy cofunction_trig used to stall at 19 distinct items: every call re-spent its budget on the same
+    duplicate seeds from zero. Seeds up to the last stored one are already examined, so the search resumes."""
+    seed_skills(db)
+    uid = user_id(clients)
+    sid = get("cofunction_trig").skill_id
+    served = set()
+    for i in range(24):
+        got = template_supply(db, uid, skill_id=sid, difficulty="easy", n=1)
+        if not got:
+            break
+        served.add(json.loads(got[0].content)["template"]["fingerprint"])
+        item_svc.record_attempt(db, user_id=uid, item=got[0], idempotency_key=f"t-resume-{i:03d}", answer="A")
+    assert len(served) > 19
+
+
+def test_one_at_a_time_picks_rotate_families(clients, db):
+    seed_skills(db)
+    uid = user_id(clients)
+    sid = get("quad_vertex_value").skill_id
+    first = session_plan.pick(db, uid, skill_id=sid, difficulty="medium")
+    second = session_plan.pick(db, uid, skill_id=sid, difficulty="medium", exclude={first.id})
+    assert {first.family_id, second.family_id} == {"tpl:quad_vertex_value", "tpl:exp_base_rate"}
+
+
+def test_timed_template_fill_keeps_the_numeric_quota_and_reveals_paths(clients, db):
+    from peak import timed
+
+    seed_skills(db)
+    for dom in ("algebra", "problem_solving_data_analysis", "geometry_trigonometry"):
+        for name in OFFICIAL_SKILLS[dom]:
+            for diff in ("easy", "medium", "hard"):
+                official(db, skill_id(dom, name), n=2, diff=diff)
+    _, student = clients
+    module = student.post("/api/timed/modules", json={"section": "math", "kind": "module"}).json()
+    db.expire_all()
+    adv = [i for i in (db.get(Item, it["id"]) for it in module["items"]) if i.origin == "template"]
+    quota = sum(numeric for d, _, _, numeric in timed.blueprint("math", "module", 22) if d == "advanced_math")
+    assert len(adv) == 8 and quota > 0 and sum(i.format == "numeric" for i in adv) == quota
+    answers = {it["id"]: {"answer": json.loads(db.get(Item, it["id"]).key)[0], "flagged": False, "eliminated": [],
+                          "elapsed_ms": 30_000, "changes": 0} for it in module["items"]}
+    assert student.put(f"/api/timed/modules/{module['id']}/responses",
+                       json={"seq": 1, "responses": answers}).status_code == 200
+    review = student.post(f"/api/timed/modules/{module['id']}/submit", json={"idempotency_key": "t-sub-0001"}).json()
+    rows = {r["item_id"]: r for r in review["items"]}
+    assert all(rows[i.id]["revealed"] and rows[i.id]["solutions"] for i in adv)
+    db.expire_all()
+    for i in adv:
+        a = db.scalar(select(Attempt).where(Attempt.item_id == i.id))
+        assert json.loads(a.params) == json.loads(i.content)["template"]["params"]
+
+
+def test_a_session_preview_saves_no_template_items(clients, db):
+    seed_skills(db)
+    _, student = clients
+    r = student.get("/api/sessions/preview", params={"minutes": 25, "section": "math"})
+    assert r.status_code == 200 and r.json()["questions"] > 0
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Item).where(Item.origin == "template")) == 0
+
+
+def test_radius_for_diameter_is_a_requested_quantity_miss(clients, db):
+    from peak.templates import REQUESTED_QUANTITY_TRAPS
+
+    seed_skills(db)
+    _, student = clients
+    seed = next(s for s in range(1, 300, 3) if build("circle_standard_form", s).params["ask"] == "diameter")
+    item = materialize(db, "circle_standard_form", seed)
+    db.commit()
+    letter = next(L for L, t in json.loads(item.content)["distractor_traps"].items() if t == "radius_vs_diameter")
+    att = student.post("/api/attempts", json={"item_id": item.id, "idempotency_key": "t-rvd-0001", "answer": letter,
+                                              "confidence": "sure"}).json()
+    d = student.post(f"/api/attempts/{att['attempt_id']}/diagnose", json={"cold_retry_correct": True}).json()
+    assert d["cause"] == "requested_quantity"
+    assert "forgot_sqrt" not in REQUESTED_QUANTITY_TRAPS and "sign_slip" not in REQUESTED_QUANTITY_TRAPS
+
+
+# ---- regressions from the second Astra review (on dcf016f) ----------------------------------------
+def test_supply_cursor_advances_past_a_run_of_duplicates(clients, db):
+    """Easy hidden_powers: the 42nd distinct item is at seed 681, after 60+ duplicate seeds. A search that ends in
+    duplicates saves its cursor, so the next call continues instead of rescanning the same seeds forever."""
+    seed_skills(db)
+    uid = user_id(clients)
+    sid = get("hidden_powers").skill_id
+    served, empties = set(), 0
+    for i in range(80):
+        got = template_supply(db, uid, skill_id=sid, difficulty="easy", n=1)
+        if not got:
+            empties += 1
+            if empties > 4:
+                break
+            continue
+        served.add(json.loads(got[0].content)["template"]["fingerprint"])
+        item_svc.record_attempt(db, user_id=uid, item=got[0], idempotency_key=f"t-cursor-{i:03d}", answer="A")
+    assert len(served) >= 42
+    cursor = db.scalar(select(Item).where(Item.source_ref == "hidden_powers:cursor:easy"))
+    assert cursor is not None and cursor.status == "pulled" and not item_svc.servable(cursor, purpose="drill")
+
+
+def test_a_row_stored_before_a_fix_gets_the_current_key(clients, db):
+    """A legacy linear_system_constant:5 row with only ["91/8"] is refreshed when reused (and by refresh_all)."""
+    from peak.templates.materialize import refresh_all
+
+    seed_skills(db)
+    item = materialize(db, "linear_system_constant", 5)
+    item.key, version = '["91/8"]', item.version
+    db.commit()
+    again = materialize(db, "linear_system_constant", 5)
+    assert again.id == item.id and json.loads(again.key) == ["91/8", "11.38", "11.37"] and again.version == version + 1
+    assert item_svc.grade(again, "11.37") == (True, None)
+    again.key = '["91/8"]'
+    db.commit()
+    assert refresh_all(db) == {"checked": 1, "updated": 1, "pulled": 0}
+
+
+def test_an_authored_path_that_stops_short_fails_before_the_answer_line(monkeypatch):
+    """discriminant_k seed 14: the Desmos method must itself reach 4 (the least integer above the boundary 3);
+    the display-only "Answer:" line can't stand in for it."""
+    fam = get("discriminant_k")
+    inst = build(fam, 14)
+    assert "least integer is 4" in tb.plain_text(inst.rendered["solutions"][1]["steps"][-2])
+    real = type(fam).render
+
+    def short(self, params):
+        r = real(self, params)
+        return {**r, "solutions": [{**s, "steps": s["steps"][:-1]} if s["path"] == "desmos" else s for s in r["solutions"]]}
+    monkeypatch.setattr(type(fam), "render", short)
+    assert any("desmos path never reaches the key on its own" in p for p in build(fam, 14).problems)
+
+
+def test_a_legacy_fingerprint_still_blocks_the_identical_question(clients, db):
+    """Seed 262 stored under the old fingerprint (with c2) and attempted: the identical seed-337 question must
+    not come back as fresh, because fingerprints are recomputed from the stored params."""
+    seed_skills(db)
+    uid = user_id(clients)
+    fam = get("linear_system_constant")
+    old = materialize(db, fam, 262)
+    content = json.loads(old.content)
+    content["template"]["fingerprint"] = repr(sorted((k, v) for k, v in content["template"]["params"].items()
+                                                     if not k.startswith("_") and k != "costume"))
+    old.content = json.dumps(content)
+    item_svc.record_attempt(db, user_id=uid, item=old, idempotency_key="t-legacy-0001", answer="1")
+    got = template_supply(db, uid, skill_id=fam.skill_id, difficulty=old.difficulty, n=40)
+    assert got and all(json.loads(i.content)["stem"] != content["stem"] for i in got)
+    assert all(i.source_ref != "linear_system_constant:337" for i in got)
+
+
+def test_quantity_tags_match_what_each_distractor_computes():
+    from peak.templates import REQUESTED_QUANTITY_TRAPS as Q
+
+    assert {"percent_from_base", "sum_product_swap", "requested_quantity", "radius_vs_diameter"} <= Q
+    traps = build("percent_change_chain", 8).rendered["distractor_traps"]  # reverse problem: final x m, not / m
+    assert "wrong_operation" in traps.values() and "percent_of_vs_change" not in traps.values()
+    assert "wrong_operation" not in Q and "wrong_base" not in Q

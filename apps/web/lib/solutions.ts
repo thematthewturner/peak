@@ -14,3 +14,12 @@ export function orderedSolutions(solutions: Solution[] | null | undefined): Solu
 export function defaultPath(solutions: Solution[]): SolutionPath | null {
   return (solutions.find((s) => s.faster) ?? solutions[0])?.path ?? null;
 }
+
+/** What a key does on a focused solution tab. "activate" (Enter/Space) is handled by the tab itself and must not
+ *  reach the page's Return handler, which would advance the question or save the fix. */
+export function tabKey(key: string): "activate" | "prev" | "next" | null {
+  if (key === "Enter" || key === " ") return "activate";
+  if (key === "ArrowLeft") return "prev";
+  if (key === "ArrowRight") return "next";
+  return null;
+}

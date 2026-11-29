@@ -20,7 +20,7 @@ export type Outcome = { correct: boolean | null; sureWrong: boolean; fixSaved: b
 type ColdRetry = {
   attemptId: string;
   answer: string | null;
-  reveal: () => Promise<Pick<AttemptResult, "key" | "rationale">>;
+  reveal: () => Promise<Pick<AttemptResult, "key" | "rationale" | "solutions">>;
 };
 
 function friendly(reasons: string[], recheck: boolean): string {
@@ -141,7 +141,7 @@ export default function QuestionCard({
     if (!item.skill_id || busy) return;
     setBusy(true);
     try {
-      const ex = await api<SolvedItem>(`/skills/${item.skill_id}/example`, "POST", { idempotency_key: `ex-${item.id}`, session_id: sessionId ?? null });
+      const ex = await api<SolvedItem>(`/skills/${item.skill_id}/example`, "POST", { idempotency_key: `ex-${item.id}`, session_id: sessionId ?? null, item_id: item.id });
       setExample(ex); setAssisted(true);
     } catch { setError("No solved example is left for this skill."); }
     finally { setBusy(false); }

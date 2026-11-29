@@ -1,4 +1,5 @@
 "use client";
+import SolutionTabs from "@/components/SolutionTabs";
 import type { Solved as SolvedItem } from "@/lib/types";
 
 export function Html({ html, className = "" }: { html: string | null | undefined; className?: string }) {
@@ -30,6 +31,7 @@ export default function Solved({ item, compact = false }: { item: SolvedItem; co
       {item.rationale && (
         <div className="explain"><span className="kind">How it&apos;s solved</span><Html html={item.rationale} /></div>
       )}
+      {item.solutions && <SolutionTabs solutions={item.solutions} />}
     </div>
   );
 }

@@ -172,7 +172,7 @@ def test_template_hook_fills_a_short_cell_before_seen_items(clients, db, monkeyp
     seed_skills(db)
     calls = []
 
-    def supply(db_, user_id, *, skill_id, difficulty, n, exclude):
+    def supply(db_, user_id, *, skill_id, difficulty, n, exclude, **_):
         calls.append((skill_id, difficulty, n))
         made = []
         for i in range(n):

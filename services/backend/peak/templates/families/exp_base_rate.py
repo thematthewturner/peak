@@ -157,6 +157,9 @@ class ExpBaseRate(b.Family):
                         + b.t(f" so plug it into {k}t to get the multiplier {P['base']}^({b.sgn(expo)}) = {b.fmt_decimal(m)}. "
                               f"Keeping {b.fmt_decimal(m * 100)}% means {'gaining' if grow else 'losing'} {pct(change)}, "
                               f"so don't stop at the multiplier or read it straight as a percent.{why_coef}"))
+        if P["costume"] == "statement":  # each path concludes with the statement it proved
+            algebra.append(b.t("So: ") + choices[letter])
+            desmos.append(b.t("So: ") + choices[letter])
         return {"stem": stem, "choices": choices, "format": "mc", "key": [letter], "distractor_traps": trap_map,
                 "solutions": b.solutions(algebra, desmos, "algebra"), "rationale": rationale,
                 "difficulty": P["_level"]}
