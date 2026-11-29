@@ -36,24 +36,26 @@ export default function Cards() {
 
   return (
     <Shell me={me} api={api} onKey={onKey}>
-      <div className="view" style={{ maxWidth: 720 }}>
-        <div className="row spread"><h1 className="title">Cards</h1>{cards && cards.length > 0 && <span className="hint">{cards.length} due</span>}</div>
+      <div className="view cards-view">
+        <header className="page-head"><h1 className="title">Cards</h1></header>
+        {cards && <div className="stat cards-due"><b>{cards.length}</b><span>Due now</span></div>}
         {error && <p className="err" role="alert">{error}</p>}
-        {cards && !card && <p className="sub">You&apos;re caught up. Nice.</p>}
+        {cards && !card && <p className="card sub">Nothing due. Nice and quiet.</p>}
         {card && (
-          <>
-            <button className="flash" onClick={() => setShown((s) => !s)} aria-label="Flip card">
+          <section className="panel card-review" aria-label="Review card">
+            <button className="card flash" onClick={() => setShown((s) => !s)} aria-label="Flip card"
+              aria-expanded={shown} aria-keyshortcuts="Space" aria-describedby={shown ? "card-front card-back" : "card-front"}>
               <span className="kind">{card.kind}</span>
-              <span className="front">{card.front}</span>
-              {shown ? <span className="back">{card.back}</span> : <span className="hint">Space to flip</span>}
+              <span className="front" id="card-front">{card.front}</span>
+              {shown ? <span className="back" id="card-back">{card.back}</span> : <span className="hint"><kbd className="kbd">Space</kbd> to flip</span>}
             </button>
             {shown ? (
-              <div className="row">
-                <button className="go" onClick={() => rate(true)}>Knew it →</button>
-                <button className="ghost" onClick={() => rate(false)}>← Missed it</button>
+              <div className="row card-ratings">
+                <button className="go" onClick={() => rate(true)} aria-keyshortcuts="ArrowRight">Knew it <kbd className="kbd" aria-hidden="true">→</kbd></button>
+                <button className="btn secondary" onClick={() => rate(false)} aria-keyshortcuts="ArrowLeft">Missed it <kbd className="kbd" aria-hidden="true">←</kbd></button>
               </div>
-            ) : <div className="row"><button className="go" onClick={() => setShown(true)}>Show answer</button></div>}
-          </>
+            ) : <div className="row card-ratings"><button className="go" onClick={() => setShown(true)}>Show answer</button></div>}
+          </section>
         )}
       </div>
     </Shell>
