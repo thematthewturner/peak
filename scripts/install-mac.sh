@@ -13,7 +13,9 @@ bank_given=0
 open_after=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bank) bank="$2"; bank_given=1; shift 2 ;;
+    --bank)
+      [[ -f "$2" ]] || { echo "No question bank file at $2" >&2; exit 2; }
+      bank="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; bank_given=1; shift 2 ;;
     --no-open) open_after=0; shift ;;
     --app-dir) export PEAK_APP_DIR="$2"; shift 2 ;;
     --home) export PEAK_HOME="$2"; shift 2 ;;
@@ -55,7 +57,8 @@ echo "    built apps/web/out"
 
 say "Question bank"
 local_cmd=(uv run --quiet --extra mac --directory "$repo/services/backend" python -m peak.local)
-ready=$("${local_cmd[@]}" prepare | sed -n 's/.*"questions_ready": \([0-9]*\).*/\1/p' | tail -1)
+# Read-only: counting never upgrades the database (an import, below, backs it up first).
+ready=$("${local_cmd[@]}" count | sed -n 's/.*"questions_ready": \([0-9]*\).*/\1/p' | tail -1)
 ready=${ready:-0}
 if [[ -f "$bank" ]] && { (( ready == 0 )) || (( bank_given )); }; then
   echo "    importing $(basename "$bank")"

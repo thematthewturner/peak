@@ -109,7 +109,8 @@ def setup(service):
     handler = logging.StreamHandler(sys.stderr if os.getenv("PEAK_LOCAL") == "1" else sys.stdout)
     if os.getenv("PEAK_LOCAL") == "1":
         handler.setLevel(logging.WARNING)  # the rotating file below keeps the INFO detail
-    if config.LOG_FORMAT == "json":
+    # The Mac app's console ends up in launcher.log, so it gets the same content-safe formatter as the file.
+    if config.LOG_FORMAT == "json" or os.getenv("PEAK_LOCAL") == "1":
         handler.setFormatter(JsonFormatter())
     else:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))

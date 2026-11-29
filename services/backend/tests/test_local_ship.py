@@ -97,3 +97,88 @@ def test_version_needs_no_data_folder(tmp_path):
     out = run("version", home=tmp_path / "never-created", tmp_path=tmp_path)
     assert out.returncode == 0 and out.stdout.strip()
     assert not (tmp_path / "never-created").exists()
+
+
+def _digest(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_read_only_commands_never_change_the_database(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    before = _digest(home / "peak.db")
+    for command in ("count", "where", "doctor", "backup"):
+        assert run(command, home=home, tmp_path=tmp_path).returncode == 0, command
+    assert _digest(home / "peak.db") == before
+    assert json.loads(run("count", home=home, tmp_path=tmp_path).stdout)["questions_ready"] == 0
+
+
+def test_two_backups_in_the_same_second_never_share_a_file(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    a, b = local._unique(home / "backups", "x"), None
+    a.parent.mkdir(exist_ok=True)
+    a.write_bytes(b"")
+    b = local._unique(home / "backups", "x")
+    assert a != b and not b.exists()
+
+
+def test_nothing_changes_when_the_safety_backup_cannot_be_made(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    before = _digest(home / "peak.db")
+    (home / "backups").mkdir(exist_ok=True)
+    os.chmod(home / "backups", 0o500)  # e.g. a full or unwritable disk
+    try:
+        out = run("import", str(tmp_path / "missing.jsonl"), home=home, tmp_path=tmp_path)
+    finally:
+        os.chmod(home / "backups", 0o700)
+    assert out.returncode != 0 and "safety backup" in out.stderr
+    assert _digest(home / "peak.db") == before
+
+
+def test_restore_rejects_a_database_that_is_not_peaks(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    other = tmp_path / "other.db"
+    with sqlite3.connect(other) as conn:
+        conn.execute("CREATE TABLE notes (id INTEGER)")
+    before = _digest(home / "peak.db")
+    out = run("restore", str(other), home=home, tmp_path=tmp_path)
+    assert out.returncode != 0 and "isn't a Peak database" in out.stderr
+    assert _digest(home / "peak.db") == before
+
+
+def test_restore_recovers_from_a_damaged_live_database_and_keeps_its_bytes(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    saved = run("backup", home=home, tmp_path=tmp_path).stdout.strip()
+    (home / "peak.db").write_bytes(b"\x00" * 4096)  # a damaged header
+    out = run("restore", saved, home=home, tmp_path=tmp_path)
+    assert out.returncode == 0, out.stderr
+    kept = Path(json.loads(out.stdout)["kept_aside"])
+    assert kept.read_bytes() == b"\x00" * 4096  # moved aside untouched
+    assert local._quick_check(home / "peak.db") == "ok"
+
+
+def test_local_console_logs_carry_no_error_messages(monkeypatch, capsys):
+    import logging
+
+    from peak import logs
+
+    monkeypatch.setenv("PEAK_LOCAL", "1")
+    monkeypatch.delenv("PEAK_LOG_FILE", raising=False)
+    root = logging.getLogger()
+    saved, level = root.handlers[:], root.level
+    try:
+        logs.setup("local")
+        try:
+            raise ValueError("question text: what is 2x + 3?")
+        except ValueError:
+            logging.getLogger("peak.local").exception("peak start failed")
+        err = capsys.readouterr().err
+    finally:
+        root.handlers[:], root.level = saved, level
+    assert "ValueError" in err and "2x + 3" not in err

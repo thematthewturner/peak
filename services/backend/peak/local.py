@@ -188,14 +188,34 @@ def counts() -> dict:
         }
 
 
+def _unique(folder: Path, prefix: str, suffix: str = ".db") -> Path:
+    """A dated path that doesn't exist yet: two backups in the same second never share a file."""
+    stem = f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}"
+    target, n = folder / f"{stem}{suffix}", 1
+    while target.exists():
+        target, n = folder / f"{stem}-{n}{suffix}", n + 1
+    return target
+
+
 def backup(home: Path, keep: int = 14, prefix: str = "peak") -> Path:
     """Consistent copy via SQLite's online backup API, safe while Peak is open. Only the dated launch backups
-    (prefix "peak") rotate; a "before-restore" copy is kept until someone deletes it."""
+    (prefix "peak") rotate; a "before-restore" copy is kept until someone deletes it. Raises on any failure, so a
+    caller about to change data can stop instead of going on without a recovery point."""
     folder = home / "backups"
     folder.mkdir(exist_ok=True, mode=0o700)
-    target = folder / f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}.db"
-    with sqlite3.connect(home / "peak.db") as src, sqlite3.connect(target) as dst:
+    target = _unique(folder, prefix)
+    src, dst = sqlite3.connect(home / "peak.db"), sqlite3.connect(target)
+    try:
         src.backup(dst)
+    except BaseException:
+        dst.close()
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        src.close()
+        dst.close()
+    if _quick_check(target) != "ok":
+        raise sqlite3.DatabaseError("the backup copy failed its integrity check")
     for old in sorted(folder.glob("peak-*.db"))[:-keep]:
         old.unlink()
     return target
@@ -348,8 +368,36 @@ def doctor(home: Path) -> list[dict]:
     return checks
 
 
-def restore(home: Path, source: str) -> tuple[Path, Path | None]:
-    """Put a backup back. Peak must be closed; the current database is first copied aside (never rotated)."""
+def _known_revisions() -> set[str]:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    backend = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend / "alembic.ini"))
+    cfg.set_main_option("script_location", str(backend / "migrations"))
+    return {rev.revision for rev in ScriptDirectory.from_config(cfg).walk_revisions()}
+
+
+def is_peak_backup(path: Path) -> str | None:
+    """None when `path` is a healthy Peak database at a version this Peak knows; otherwise the reason it isn't."""
+    integrity = _quick_check(path)
+    if integrity != "ok":
+        return f"it failed its integrity check ({integrity})"
+    revision = _scalar(path, "SELECT version_num FROM alembic_version")
+    if revision is None:
+        return "it isn't a Peak database"
+    if revision not in _known_revisions():
+        return f"it's from a Peak version this one doesn't know ({revision})"
+    for table in ("users", "items", "attempts", "tickets", "cards"):
+        if _scalar(path, f"SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '{table}'") != 1:
+            return f"it has no {table} table"
+    return None
+
+
+def restore_locked(home: Path, source: str) -> tuple[Path, Path | None]:
+    """Put a backup back. The caller holds Peak's lock (and keeps it through the upgrade that follows). The live
+    database and its -wal/-shm files are moved aside byte for byte, never read, so even a damaged one is kept and
+    never blocks the restore."""
     if source == "latest":
         found = sorted((home / "backups").glob("peak-*.db"))
         if not found:
@@ -359,20 +407,26 @@ def restore(home: Path, source: str) -> tuple[Path, Path | None]:
         path = Path(source).expanduser().resolve()
     if not path.is_file():
         raise SystemExit(f"No backup at {path}")
-    if _quick_check(path) != "ok":
-        raise SystemExit("That backup failed its integrity check, so nothing was changed.")
+    problem = is_peak_backup(path)
+    if problem:
+        raise SystemExit(f"That file can't be restored: {problem}. Nothing was changed.")
+    db = home / "peak.db"
+    kept = None
+    if db.exists():
+        folder = home / "backups"
+        folder.mkdir(exist_ok=True, mode=0o700)
+        kept = _unique(folder, "before-restore")
+        os.replace(db, kept)
+        for side in ("-wal", "-shm"):
+            if Path(f"{db}{side}").exists():
+                os.replace(f"{db}{side}", f"{kept}{side}")
+    src, dst = sqlite3.connect(f"file:{path}?mode=ro", uri=True), sqlite3.connect(db)
     try:
-        lock = single_instance(home)
-    except AlreadyRunning:
-        raise SystemExit("Quit Peak first (Peak menu > Quit Peak), then run restore again.") from None
-    try:
-        db = home / "peak.db"
-        kept = backup(home, prefix="before-restore") if db.exists() else None
-        with sqlite3.connect(path) as src, sqlite3.connect(db) as dst:
-            src.backup(dst)
-        return path, kept
+        src.backup(dst)
     finally:
-        lock.close()
+        src.close()
+        dst.close()
+    return path, kept
 
 
 def _print_checks(checks: list[dict]) -> None:
@@ -382,7 +436,29 @@ def _print_checks(checks: list[dict]) -> None:
         print(f"{mark[c['status']]}  {c['check'].ljust(width)}  {c['detail']}")
 
 
-COMMANDS = ["run", "import", "where", "backup", "prepare", "add-parent", "doctor", "restore", "version"]
+COMMANDS = ["run", "import", "where", "count", "backup", "prepare", "add-parent", "doctor", "restore", "version"]
+# Commands that read the database without upgrading or changing it.
+READ_ONLY = ("doctor", "where", "count", "backup", "version")
+
+
+def _log_uncaught(log) -> None:
+    """Uncaught errors are logged as their class and code frames only (the log allowlist), never as a raw traceback
+    whose message could carry SQL parameters or question text into launcher.log."""
+    def hook(kind, error, tb):
+        log.critical("uncaught error", exc_info=(kind, error, tb), extra={"stage": "crash"})
+
+    sys.excepthook = hook
+    threading.excepthook = lambda args: hook(args.exc_type, args.exc_value, args.exc_traceback)
+
+
+def _read_only_counts(home: Path) -> dict:
+    db = home / "peak.db"
+    return {
+        "questions_ready": _scalar(db, "SELECT count(*) FROM items WHERE status = 'verified'") or 0,
+        "questions_held": _scalar(db, "SELECT count(*) FROM items WHERE status != 'verified'") or 0,
+        "answers": _scalar(db, "SELECT count(*) FROM attempts") or 0,
+        "fixes": _scalar(db, "SELECT count(*) FROM tickets") or 0,
+    } if db.exists() else {"questions_ready": 0, "questions_held": 0, "answers": 0, "fixes": 0}
 
 
 def main(argv=None):
@@ -405,7 +481,7 @@ def main(argv=None):
     lock = None
     if args.command == "run":
         try:
-            lock = single_instance(home)  # noqa: F841 - held for the life of the process
+            lock = single_instance(home)  # held for the life of the process
         except AlreadyRunning:
             print("Peak is already open.", file=sys.stderr)
             return
@@ -418,30 +494,65 @@ def main(argv=None):
 
     logs.setup("local")
     log = logging.getLogger("peak.local")
+    _log_uncaught(log)
 
+    # ---- read-only commands: never upgrade or change the database --------------------------------
     if args.command == "doctor":
         checks = doctor(home)
         print(json.dumps(checks, indent=1)) if args.json else _print_checks(checks)
         raise SystemExit(1 if any(c["status"] == "fail" for c in checks) else 0)
+    if args.command == "count":
+        print(json.dumps(_read_only_counts(home)))
+        return
+    if args.command == "where":
+        print(json.dumps({"home": str(home), "database": str(home / "peak.db"), "logs": str(log_dir()),
+                          "web": os.environ["PEAK_WEB_DIR"], "version": version(), **_read_only_counts(home)},
+                         indent=1))
+        return
+    if args.command == "backup":
+        if not (home / "peak.db").exists():
+            raise SystemExit("There's no database to back up yet.")
+        print(backup(home))
+        return
+
+    # ---- restore: hold the lock through the upgrade of the restored copy -------------------------
     if args.command == "restore":
         if not args.file:
             raise SystemExit("Usage: python -m peak.local restore FILE   (or: restore latest)")
-        restored, kept = restore(home, args.file)
-        prepare(args.student)  # an older backup is brought up to today's schema
-        log.info("restore", extra={"stage": "restore"})
-        print(json.dumps({"restored": str(restored), "kept_aside": str(kept) if kept else None, **counts()}, indent=1))
-        return
-    if args.command in ("run", "import") and (home / "peak.db").exists():
         try:
-            backup(home)  # before migrations or an import touch anything
-        except sqlite3.Error:
-            log.warning("backup before start failed", extra={"stage": "backup"})
+            lock = single_instance(home)
+        except AlreadyRunning:
+            raise SystemExit("Quit Peak first (Peak menu > Quit Peak), then run restore again.") from None
+        try:
+            restored, kept = restore_locked(home, args.file)
+            prepare(args.student)  # an older backup is brought up to today's schema
+            result = {"restored": str(restored), "kept_aside": str(kept) if kept else None, **counts()}
+        finally:
+            lock.close()
+        log.info("restore", extra={"stage": "restore"})
+        print(json.dumps(result, indent=1))
+        return
+
+    # ---- everything below may change the database: back it up first, or stop ---------------------
+    backed_up = None
+    if (home / "peak.db").exists():
+        try:
+            backed_up = backup(home)
+        except (sqlite3.Error, OSError) as error:
+            log.error("backup before changes failed", extra={"stage": "backup", "kind": type(error).__name__})
+            message = ("Peak didn't open, so nothing changed: it couldn't make its safety backup first "
+                       f"({type(error).__name__}). Check there's free disk space, then open Peak again.")
+            if args.command == "run":
+                alert("Peak couldn't open", message)
+            raise SystemExit(message) from None
 
     if args.command == "run":
         log.info(f"peak start {version()}", extra={"stage": "start"})
         import atexit
 
         atexit.register(lambda: log.info("peak stop", extra={"stage": "stop"}))  # Quit from the menu ends here too
+        safe = ("Her work is safe: Peak backed it up just before. " if backed_up else "")
+        server = None
         try:
             prepare(args.student)
             if not Path(os.environ["PEAK_WEB_DIR"], "index.html").exists():
@@ -449,37 +560,31 @@ def main(argv=None):
                       f"{REPO}/scripts/update-mac.sh")
                 raise SystemExit(1)
             server, _ = serve(port)
+            url = f"http://127.0.0.1:{port}/api/local/enter?t={token}"
+            if args.no_window:
+                print(url, flush=True)
+                try:
+                    while True:
+                        time.sleep(3600)
+                except KeyboardInterrupt:
+                    pass
+            else:
+                open_window(url, window=True)
         except SystemExit:
             raise
         except Exception:
             log.exception("peak start failed", extra={"stage": "start"})
-            alert("Peak couldn't open", "Her work is safe: Peak backed it up just before. "
-                  f"Details are in {log_dir() / 'peak.log'}. Try opening Peak again; if it happens twice, run "
-                  f"{REPO}/scripts/update-mac.sh")
+            alert("Peak couldn't open", f"{safe}Details are in {log_dir() / 'peak.log'}. Try opening Peak again; "
+                  f"if it happens twice, run {REPO}/scripts/update-mac.sh")
             raise SystemExit(1) from None
-        url = f"http://127.0.0.1:{port}/api/local/enter?t={token}"
-        if args.no_window:
-            print(url, flush=True)
-            try:
-                while True:
-                    time.sleep(3600)
-            except KeyboardInterrupt:
-                pass
-        else:
-            open_window(url, window=True)
-        server.should_exit = True
+        finally:
+            if server is not None:
+                server.should_exit = True
         return
 
     prepare(args.student)
     if args.command == "prepare":
         print(json.dumps({"home": str(home), **counts()}))
-        return
-    if args.command == "where":
-        print(json.dumps({"home": str(home), "database": str(home / "peak.db"), "logs": str(log_dir()),
-                          "web": os.environ["PEAK_WEB_DIR"], "version": version(), **counts()}, indent=1))
-        return
-    if args.command == "backup":
-        print(backup(home))
         return
     if args.command == "add-parent":
         if not args.file:

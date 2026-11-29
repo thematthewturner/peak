@@ -15,6 +15,8 @@ export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag
 }) {
   const drag = useRef<{ pointer: number; left: number } | null>(null);
   const [online, setOnline] = useState(true);
+  // Once the calculator has loaded it stays mounted, so a brief network drop never wipes her graph mid-module.
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     const sync = () => setOnline(navigator.onLine);
@@ -47,12 +49,14 @@ export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag
             onClick={onClose}><Icon name="collapse" /></button>
         </div>
         <div className="tr-desmos__embed">
-          {online
-            ? <iframe className="tr-desmos__frame" src={SAT_CALCULATOR} title="Desmos graphing calculator, College Board version"
-              allow="clipboard-read; clipboard-write" referrerPolicy="no-referrer" />
+          {(online || loaded) && <iframe className="tr-desmos__frame" src={SAT_CALCULATOR}
+            title="Desmos graphing calculator, College Board version" allow="clipboard-read; clipboard-write"
+            referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} />}
+          {!online && (loaded
+            ? <p className="tr-desmos__offline" role="status">Offline. Your graph is still here; Desmos reconnects on its own.</p>
             : <div className="tr-desmos__fallback">
               <p>Desmos needs the internet. Reconnect and it opens here, the same calculator as on test day.</p>
-            </div>}
+            </div>)}
         </div>
       </aside>
       <div className="tr-resizer" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls="tr-desmos"
