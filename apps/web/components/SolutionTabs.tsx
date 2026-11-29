@@ -36,7 +36,7 @@ export default function SolutionTabs({ solutions }: { solutions: Solution[] }) {
           </button>
         ))}
       </div>
-      <ol id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${current.path}`}>
+      <ol className="card" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${current.path}`}>
         {/* Server-built steps, checked against the import sanitizer's allowlist before they're stored. */}
         {current.steps.map((step, i) => <li key={i}><div className="html" dangerouslySetInnerHTML={{ __html: step }} /></li>)}
       </ol>

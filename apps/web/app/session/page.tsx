@@ -24,10 +24,10 @@ function WorkedStep({ api, step, sessionId, onDone, keyRef }: {
   useLayoutEffect(() => { keyRef.current = (e) => { if (e.key === "Enter") { e.preventDefault(); onDone(); } }; });
   if (!item) return <p className="sub">Loading a solved example…</p>;
   return (
-    <div className="worked">
-      <div className="note info"><b>Worked example.</b><span>Read it once. Then cover the explanation and say the key step out loud before you move on.</span></div>
+    <div className="card worked">
+      <div className="card note info"><b>Worked example.</b><span>Read it once. Then cover the explanation and say the key step out loud before you move on.</span></div>
       <Solved item={item} />
-      <div className="row"><button className="go" onClick={onDone}>Got it, my turn</button><span className="hint">Return</span></div>
+      <div className="row"><button className="go" onClick={onDone}>Got it, my turn</button><kbd className="kbd">Return</kbd></div>
     </div>
   );
 }
@@ -61,7 +61,7 @@ function CardsStep({ api, count, onDone, keyRef }: {
       <p className="hint">Say the answer before you flip. {cards!.length} to go.</p>
       <button className="flash" onClick={() => setShown((s) => !s)}>
         <span className="kind">{card.kind}</span><span className="front">{card.front}</span>
-        {shown ? <span className="back">{card.back}</span> : <span className="hint">Space to flip</span>}
+        {shown ? <span className="back">{card.back}</span> : <span className="hint"><kbd className="kbd">Space</kbd> to flip</span>}
       </button>
       {shown && <div className="row"><button className="go" onClick={() => rate(true)}>Knew it →</button><button className="ghost" onClick={() => rate(false)}>← Missed it</button></div>}
     </div>
@@ -81,7 +81,7 @@ function Debrief({ api, sessionId }: { api: ReturnType<typeof useSession>["api"]
   if (!s) return <p className="sub">Wrapping up…</p>;
   const own = s.correct;
   return (
-    <div className="debrief">
+    <div className="card debrief">
       <span className="eyebrow">Session done</span>
       <h2>{s.answered ? `${own} of ${s.answered} on your own.` : "Nicely done."}{s.fixes.length ? ` ${s.fixes.length} fix${s.fixes.length > 1 ? "es" : ""} saved.` : ""}</h2>
       <div className="stats">
@@ -175,7 +175,7 @@ function Runner() {
               <span><b>{block?.title ?? "Practice"}</b> <span className="hint">· {idx + 1} of {total}</span></span>
               <button className="link" onClick={() => setShowWhy((w) => !w)} aria-expanded={showWhy}>Why this?</button>
             </div>
-            {showWhy && <p className="why-note">{WHY[step?.block ?? ""] ?? block?.why}</p>}
+            {showWhy && <p className="card why-note">{WHY[step?.block ?? ""] ?? block?.why}</p>}
           </header>
         )}
         {error && <p className="err" role="alert">{error}</p>}

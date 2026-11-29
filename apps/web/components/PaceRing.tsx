@@ -15,11 +15,13 @@ export default function PaceRing({ start, target, running }: { start: number; ta
   const r = 15, c = 2 * Math.PI * r;
   return (
     <span className={`pace ${over ? "over" : ""}`} title={`Test pace is about ${target} seconds a question`}>
-      <svg viewBox="0 0 36 36" aria-hidden="true">
-        <circle cx="18" cy="18" r={r} className="track" />
-        <circle cx="18" cy="18" r={r} className="fill" strokeDasharray={`${frac * c} ${c}`} transform="rotate(-90 18 18)" />
-      </svg>
-      <span className="secs">{secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`}</span>
+      <span className="chip pace-time">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx="18" cy="18" r={r} className="track" />
+          <circle cx="18" cy="18" r={r} className="fill" strokeDasharray={`${frac * c} ${c}`} transform="rotate(-90 18 18)" />
+        </svg>
+        <span className="secs">{secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`}</span>
+      </span>
       {long && <span className="nudge">On test day, flag this one and come back.</span>}
     </span>
   );

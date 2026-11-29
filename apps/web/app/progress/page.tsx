@@ -95,26 +95,29 @@ export default function Progress() {
 
   return (
     <Shell me={me} api={api}>
-      <div className="view">
-        <div>
+      <div className="view progress-view">
+        <header className="page-head">
           <h1 className="title">Progress</h1>
-          <p className="sub">Clean Bluebook results are the trend that counts: an unseen form, one sitting, no help. Use the median of your last two or three, not the best.</p>
-        </div>
-        {pts.length > 0 ? <Chart points={pts} /> : <p className="banner">No scores yet. Start with your October PSAT below: 620 Reading and Writing, 500 Math. Fix the date if you know the exact day.</p>}
+          <p className="sub">Use the median of your last two or three clean Bluebook scores. A clean score comes from a new form, in one sitting, on your own.</p>
+        </header>
         <div className="stats">
           <div className="stat"><b>{latest ? Math.max(0, 1400 - latest.v) : "–"}</b><span>points to the 1400 line</span></div>
           <div className="stat"><b>{proven}</b><span>fixes proven on fresh questions</span></div>
           <div className="stat"><b>{stats && stats.calibration.sure ? `${Math.round((100 * stats.calibration.sure_right) / stats.calibration.sure)}%` : acc === null ? "–" : `${acc}%`}</b><span>{stats && stats.calibration.sure ? `right when you're sure (${stats.calibration.sure_wrong} sure-but-wrong caught)` : `right, last ${answered.length || 50} answers`}</span></div>
         </div>
-        <div className="panel">
+        <section className="panel" aria-labelledby="progress-trend">
+          <h2 className="panel-heading" id="progress-trend">Score trend</h2>
+          {pts.length > 0 ? <Chart points={pts} /> : <p className="sub">No scores yet. You can log your October PSAT below (620 Reading and Writing, 500 Math). Update the date if you know the exact day.</p>}
+        </section>
+        <section className="panel" aria-labelledby="progress-skills">
           <div className="row spread">
-            <b>Your skills</b>
+            <h2 className="panel-heading" id="progress-skills">Your skills</h2>
             <div className="seg" role="group" aria-label="Section">
               <button aria-pressed={tab === "math"} onClick={() => setTab("math")}>Math</button>
               <button aria-pressed={tab === "rw"} onClick={() => setTab("rw")}>Reading &amp; Writing</button>
             </div>
           </div>
-          <p className="hint">Practice counts: first tries on your own. These are drills, not an SAT score. Only Bluebook tells you that.</p>
+          <p className="hint">These counts show your first tries on your own.</p>
           <table className="scores skills">
             <thead><tr><th>Skill</th><th>On your own</th><th>Last practiced</th><th>Where it stands</th></tr></thead>
             <tbody>
@@ -124,8 +127,11 @@ export default function Progress() {
                 const status = !st || st.attempts < 5 ? ["Still gathering evidence", ""] : (r ?? 0) >= 0.8 ? ["Solid", "ok"] : (r ?? 0) >= 0.6 ? ["Getting there", ""] : ["Priority", "warn"];
                 return (
                   <tr key={id}>
-                    <td><Link href={`/practice/?skill=${encodeURIComponent(id)}`}>{v.name}</Link><span className="hint"> · {DOMAIN[v.domain]}</span></td>
-                    <td>{st ? `${st.correct} of ${st.attempts}` : "–"}</td>
+                    <td><Link href={`/practice/?skill=${encodeURIComponent(id)}`}>{v.name}</Link><span className="hint skill-domain">{DOMAIN[v.domain]}</span></td>
+                    <td>
+                      {st ? `${st.correct} of ${st.attempts}` : "–"}
+                      {st && st.attempts > 0 && <div className="meter-track skill-meter" aria-hidden="true"><span style={{ width: `${100 * st.correct / st.attempts}%` }} /></div>}
+                    </td>
                     <td>{st?.last ? shortDate(st.last) : "–"}</td>
                     <td><span className={`chip ${status[1]}`}>{status[0]}</span></td>
                   </tr>
@@ -133,9 +139,9 @@ export default function Progress() {
               })}
             </tbody>
           </table>
-        </div>
+        </section>
         <form className="panel" onSubmit={add}>
-          <b>Log a score</b>
+          <h2 className="panel-heading">Log a score</h2>
           <div className="form-grid">
             <label className="field">Test
               <select id="bm-source" value={form.source} onChange={set("source")}>
@@ -150,19 +156,19 @@ export default function Progress() {
             <>
               <label className="check"><input id="bm-clean" type="checkbox" checked={form.clean} onChange={set("clean")} />A form I&apos;d never seen, taken in one sitting, without help</label>
               <label className="check"><input id="bm-recognized" type="checkbox" checked={form.recognized} onChange={set("recognized")} />I recognized some questions from practice</label>
-              <p className="hint">Peak&apos;s question bank may overlap with Bluebook forms; that hasn&apos;t been checked yet. A recognized question makes the score look better than it is, so it stays out of the trend.</p>
+              <p className="hint">Peak&apos;s question bank may overlap with Bluebook. If you recognize a question, the score is saved separately.</p>
             </>
           )}
           {error && <p className="err" role="alert">{error}</p>}
           <button className="go" disabled={!form.rw || !form.math}>Save score</button>
         </form>
         {exposed.length > 0 && (
-          <div className="panel">
-            <b>Kept apart from the trend</b>
+          <section className="panel" aria-labelledby="progress-other-scores">
+            <h2 className="panel-heading" id="progress-other-scores">Scores saved separately</h2>
             <table className="scores"><thead><tr><th>Date</th><th>R&amp;W</th><th>Math</th><th>Total</th></tr></thead>
               <tbody>{exposed.map((r) => <tr key={r.id}><td>{r.taken_on}</td><td>{r.rw ?? "–"}</td><td>{r.math ?? "–"}</td><td>{r.total ?? "–"}</td></tr>)}</tbody>
             </table>
-          </div>
+          </section>
         )}
       </div>
       {node}

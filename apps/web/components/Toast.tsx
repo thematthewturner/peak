@@ -8,6 +8,6 @@ export function useToast() {
     const t = setTimeout(() => setMsg(null), 2800);
     return () => clearTimeout(t);
   }, [msg]);
-  const node = msg ? <div className="toast" role="status">{msg}</div> : null;
+  const node = msg ? <div className="card toast" role="status">{msg}</div> : null;
   return { toast: setMsg, node };
 }

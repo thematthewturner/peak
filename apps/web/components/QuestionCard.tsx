@@ -6,7 +6,7 @@ import SolutionTabs from "@/components/SolutionTabs";
 import type { Api } from "@/lib/api";
 import { ASK, CATEGORY, paceSeconds, WHY, type Tip } from "@/lib/coach";
 import { validateEntry } from "@/lib/entry";
-import { NEEDS_PATTERN, shortDate } from "@/lib/format";
+import { capitalize, NEEDS_PATTERN, shortDate } from "@/lib/format";
 import type { AttemptResult, Diagnosis, Item, MicroSkill, Solved as SolvedItem, Taxonomy } from "@/lib/types";
 
 // One question, start to finish: answer, how sure, check; a miss gets one more look before anything is
@@ -39,10 +39,10 @@ function friendly(reasons: string[], recheck: boolean): string {
 }
 
 export default function QuestionCard({
-  api, item, tax, sessionId, flags, section, skillName, tip, reason, ruleHint, onDone, onSimilar, onKeyRef, coldRetry,
+  api, item, tax, sessionId, flags, section, skillName, showDifficulty = true, tip, reason, ruleHint, onDone, onSimilar, onKeyRef, coldRetry,
 }: {
   api: Api; item: Item; tax: Taxonomy | null; sessionId?: string; flags?: Record<string, unknown>;
-  section?: string; skillName?: string; tip?: Tip | null; reason?: string; ruleHint?: string | null;
+  section?: string; skillName?: string; showDifficulty?: boolean; tip?: Tip | null; reason?: string; ruleHint?: string | null;
   onDone: (o: Outcome) => void; onSimilar?: () => void;
   onKeyRef: { current: ((e: KeyboardEvent) => void) | null };
   coldRetry?: ColdRetry;
@@ -205,10 +205,10 @@ export default function QuestionCard({
   );
 
   return (
-    <div className="qcard">
+    <div className={coldRetry ? "qcard" : "card qcard"}>
       <div className="q-meta">
         {skillName && <span className="pill">{skillName}</span>}
-        {item.difficulty && <span className="pill">{item.difficulty[0].toUpperCase() + item.difficulty.slice(1)}</span>}
+        {showDifficulty && item.difficulty && <span className="pill">{capitalize(item.difficulty)}</span>}
         {item.seen_before && <span className="pill warn">Seen before · practice only</span>}
         {reason && <span className="reason">{reason}</span>}
         <span className="spacer" />
@@ -217,9 +217,16 @@ export default function QuestionCard({
 
       {ruleHint && phase !== "saved" && <div className="cue">Your rule: {ruleHint}</div>}
       {tip && phase === "answer" && (
-        <div className={`tip ${tipOpen ? "" : "closed"}`}>
-          <button className="tip-head" onClick={() => setTipOpen((o) => !o)} aria-expanded={tipOpen}><span className="spark" />Strategy</button>
+        <div className={`card tip ${tipOpen ? "" : "closed"}`}>
+          <button className="btn quiet tip-head" onClick={() => setTipOpen((o) => !o)} aria-expanded={tipOpen}><span className="spark" />Strategy</button>
           {tipOpen && <div className="tip-body"><span>{tip.how}</span><span className="trap">Watch for: {tip.trap}</span></div>}
+        </div>
+      )}
+
+      {phase === "retry" && !deferred && (
+        <div className="card note retry retry-callout">
+          <b>{coldRetry ? "Try this again without the clock." : "Not quite. One more look, no clock."}</b>
+          <span>{first?.answer === null ? "This question was blank in the module." : item.format === "mc" ? "Your first answer is dimmed." : `Your first answer was ${first?.answer}.`} The explanation stays hidden until you try again.</span>
         </div>
       )}
 
@@ -235,31 +242,31 @@ export default function QuestionCard({
 
       {phase === "answer" && !deferred && (
         <div className="actions">
-          <div className="conf" role="group" aria-label="How sure are you?">
+          <div className="conf chips" role="group" aria-label="How sure are you?">
             <span title={WHY.confidence}>How sure?</span>
             {CONF.map(([k, key, rest]) => <button key={k} aria-pressed={conf === k} onClick={() => setConf(k)}><u>{key}</u>{rest}</button>)}
           </div>
           <div className="row">
             <button className="go" onClick={() => submit()} disabled={!answer || !conf || !!entryError || busy}>Check answer</button>
             {!example && item.skill_id && <button className="ghost" onClick={showExample} disabled={busy}>Show an example</button>}
-            <span className="hint">{!answer ? (item.format === "mc" ? "A, B, C or D" : "Type your answer") : !conf ? "How sure? S, U or G" : "Return to check"}</span>
+            <span className="hint">
+              {!answer ? (item.format === "mc" ? <><kbd className="kbd">A</kbd>, <kbd className="kbd">B</kbd>, <kbd className="kbd">C</kbd> or <kbd className="kbd">D</kbd></> : "Type your answer")
+                : !conf ? <>How sure? <kbd className="kbd">S</kbd>, <kbd className="kbd">U</kbd> or <kbd className="kbd">G</kbd></>
+                  : <><kbd className="kbd">Return</kbd> to check</>}
+            </span>
           </div>
         </div>
       )}
 
       {deferred && (
         <div className="actions">
-          <div className="note retry"><b>That one doesn’t open the explanation yet.</b><span>It needs a later retry on your own, with no help and an answer entered. Nothing is revealed until then.</span></div>
+          <div className="card note retry retry-callout"><b>That one doesn’t open the explanation yet.</b><span>It needs a later retry on your own, with no help and an answer entered. Nothing is revealed until then.</span></div>
           <div className="row"><button className="go" onClick={() => onDone({ correct: null, sureWrong: false, fixSaved: false })}>Done</button></div>
         </div>
       )}
 
       {phase === "retry" && !deferred && (
         <div className="actions">
-          <div className="note retry">
-            <b>{coldRetry ? "Try this again without the clock." : "Not quite. One more look, no clock."}</b>
-            <span>{first?.answer === null ? "This question was blank in the module." : item.format === "mc" ? "Your first answer is dimmed." : `Your first answer was ${first?.answer}.`} The explanation stays hidden until you try again.</span>
-          </div>
           <div className="row">
             <button className="go" onClick={() => submit()} disabled={!answer || !!entryError || busy}>{retryRecorded ? "Finish review" : "Check again"}</button>
             {!coldRetry && <button className="ghost" onClick={() => submit(true)} disabled={busy}>Show me the solution</button>}
@@ -269,10 +276,10 @@ export default function QuestionCard({
 
       {revealed && result && (
         <div className="review">
-          {!missed && conf === "guess" && <div className="note info"><b>Right, but you guessed.</b><span>No credit for a guess. Peak will bring this kind back soon.</span></div>}
-          {!missed && conf !== "guess" && <div className="note good"><b>{assisted ? "Right, with help." : "Clean."}</b><span>{assisted ? "It counts as practice. The next one is on your own." : conf === "sure" ? "Right and sure. That one counts." : "Right. Next time, trust it a little more."}</span></div>}
-          {missed && <div className={`note ${result.correct ? "good" : "retry"}`}><b>{result.correct ? "Got it on the second look." : `The answer is ${result.key?.join(" or ")}.`}</b></div>}
-          {result.rationale && <div className="explain"><span className="kind">Why</span><Html html={result.rationale} /></div>}
+          {!missed && conf === "guess" && <div className="card note info"><b>Right, but you guessed.</b><span>No credit for a guess. Peak will bring this kind back soon.</span></div>}
+          {!missed && conf !== "guess" && <div className="card note good"><b>{assisted ? "Right, with help." : "Clean."}</b><span>{assisted ? "It counts as practice. The next one is on your own." : conf === "sure" ? "Right and sure. That one counts." : "Right. Next time, trust it a little more."}</span></div>}
+          {missed && <div className={`card note ${result.correct ? "good" : "retry"}`}><b>{result.correct ? "Got it on the second look." : `The answer is ${result.key?.join(" or ")}.`}</b></div>}
+          {result.rationale && <div className="card explain"><span className="kind">Why</span><Html html={result.rationale} /></div>}
           {result.solutions && <SolutionTabs solutions={result.solutions} />}
 
           {missed && phase === "reveal" && diag && (
@@ -297,19 +304,19 @@ export default function QuestionCard({
               <div className="row">
                 <button className="go" onClick={save} disabled={!canSave || busy}>Save the fix</button>
                 {onSimilar && <button className="ghost" onClick={onSimilar}>Try a similar question</button>}
-                <span className="hint">{canSave ? "Return to save" : "Pick the pattern. “Careless” always has a name."}</span>
+                <span className="hint">{canSave ? <><kbd className="kbd">Return</kbd> to save</> : "Pick the pattern. “Careless” always has a name."}</span>
               </div>
             </div>
           )}
 
           {phase === "saved" && (
-            <div className="note info"><b>Fix saved.</b><span>{savedCue ? `You'll see “${savedCue}” on questions like this. ` : ""}{rule.trim() ? "Your rule is now a card. " : ""}First re-attempt on {retryOn}, then a fresh one a week later.</span></div>
+            <div className="card note info"><b>Fix saved.</b><span>{savedCue ? `You'll see “${savedCue}” on questions like this. ` : ""}{rule.trim() ? "Your rule is now a card. " : ""}First re-attempt on {retryOn}, then a fresh one a week later.</span></div>
           )}
           {(!missed || phase === "saved") && (
             <div className="row">
               <button className="go" onClick={finish}>{coldRetry ? "Back to review" : "Next"}</button>
               {onSimilar && phase !== "saved" && <button className="ghost" onClick={onSimilar}>Try a similar question</button>}
-              <span className="hint">Return</span>
+              <kbd className="kbd">Return</kbd>
             </div>
           )}
         </div>

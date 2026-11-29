@@ -16,11 +16,40 @@ import type { ModuleReview, Taxonomy, TimedModule } from "@/lib/types";
 
 type ReviewedModule = TimedModule & { review: ModuleReview };
 
-function Readout({ values }: { values: [label: string, value: string | number][] }) {
+// Long skill names are clipped in the IDs included with the review.
+const LONG_SKILL_LABELS: Record<string, string> = {
+  "nonlinear-equations-in-one-variable-and-systems-": "Nonlinear equations and systems",
+  "ratios-rates-proportional-relationships-and-unit": "Ratios, rates, proportions, and units",
+  "one-variable-data-distributions-and-measures-of-": "One-variable data",
+  "inference-from-sample-statistics-and-margin-of-e": "Inference and margin of error",
+};
+
+function PacingStrip({ rows, pace, items }: {
+  rows: ModuleReview["items"]; pace: TimedModule["pace"]; items: Map<string, TimedModule["items"][number]>;
+}) {
+  if (!rows.some(row => !row.redacted)) return null;
+  const bars = rows.map(row => {
+    const target = items.get(row.item_id)?.cap_s || pace.target_s;
+    return { row, target, ratio: row.redacted ? 0 : row.elapsed_ms / (1000 * Math.max(1, target)) };
+  });
+  const scale = Math.max(1.25, ...bars.map(bar => bar.ratio));
+
   return (
-    <dl className="timed-readout">
-      {values.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-    </dl>
+    <figure className="timed-pacing">
+      <div className="timed-pacing-bars" aria-hidden="true">
+        <span className="timed-target-line" style={{ bottom: `${100 / scale}%` }} />
+        {bars.map(({ row, target, ratio }) => (
+          <span className="timed-pacing-slot" key={row.attempt_id}
+            title={row.redacted ? `Question ${row.n} · Hidden` : `Question ${row.n} · ${(row.elapsed_ms / 1000).toFixed(1)} s / ${target} s target`}>
+            <span data-over={ratio > 1 || undefined} style={{ height: `${100 * ratio / scale}%` }} />
+          </span>
+        ))}
+      </div>
+      <figcaption className="row spread hint">
+        <span>Questions in order</span>
+        <span className="timed-target-key">Dashed line marks the target</span>
+      </figcaption>
+    </figure>
   );
 }
 
@@ -80,74 +109,93 @@ function LoadReview({ id, api, ready }: { id: string; api: Api; ready: boolean }
 
   const { review } = module;
   const { pacing, stamina } = review;
-  const longest = Math.max(1, ...review.items.map(row => row.elapsed_ms));
   const items = new Map(module.items.map(item => [item.id, item]));
 
   return (
     <>
-      <section className={stamina.promoted ? "banner timed-stack" : "timed-panel"} aria-label={module.label}>
+      <section className="panel timed-summary" data-promoted={stamina.promoted || undefined} aria-label={module.label}>
         <h2 className="timed-heading">{module.label}</h2>
-        <p>{stamina.message}</p>
-        <Readout values={[
-          ["Answered", `${review.answered} of ${review.total}`],
-          ["Correct", `${review.correct} of ${review.total}`],
-          ["Seconds used", review.seconds_used],
-        ]} />
+        <dl className="stats timed-stat-tiles">
+          <div className="stat"><dt>Correct</dt><dd>{review.correct} / {review.total}</dd></div>
+          <div className="stat"><dt>Time used</dt><dd>{Math.floor(review.seconds_used / 60)}m {review.seconds_used % 60}s</dd></div>
+          <div className="stat"><dt>Answered</dt><dd>{review.answered}</dd></div>
+          <div className="stat"><dt>Blank</dt><dd>{pacing.blanks}</dd></div>
+        </dl>
+        <p className="timed-stamina">{stamina.message}</p>
         {review.route_hint && (
           <p className="row"><span className="pill">Estimate</span>{capitalize(review.route_hint.label.replace(/^Estimate:\s*/i, ""))}</p>
         )}
       </section>
 
-      <section className="timed-panel" aria-labelledby="review-domains">
-        <h2 className="timed-heading" id="review-domains">Correct by domain</h2>
-        <Readout values={Object.entries(review.by_domain).map(([domain, { correct, total }]) => [DOMAIN[domain] ?? domain, `${correct} of ${total}`])} />
-      </section>
-
-      <section className="timed-panel" aria-labelledby="review-pacing">
+      <section className="panel" aria-labelledby="review-pacing">
         <h2 className="timed-heading" id="review-pacing">Pacing</h2>
-        <Readout values={[
-          ["Median (p50)", `${pacing.p50_s} s`],
-          ["90th percentile (p90)", `${pacing.p90_s} s`],
-          [`Over the ${module.pace.nudge_s} s nudge`, pacing.over_nudge],
-          ["Blanks", pacing.blanks],
-          ["Last quarter per question", `${pacing.last_quarter_s_per_item} s`],
-        ]} />
+        <PacingStrip rows={review.items} pace={module.pace} items={items} />
+        <dl className="timed-pacing-stats">
+          <div><dt>Median</dt><dd>{pacing.p50_s} s</dd></div>
+          <div><dt>90th percentile</dt><dd>{pacing.p90_s} s</dd></div>
+          <div><dt>Over the {module.pace.nudge_s} s nudge</dt><dd>{pacing.over_nudge}</dd></div>
+          <div><dt>Last quarter per question</dt><dd>{pacing.last_quarter_s_per_item} s</dd></div>
+        </dl>
       </section>
 
-      <section className="timed-stack" aria-labelledby="review-questions">
+      <section className="panel" aria-labelledby="review-domains">
+        <h2 className="timed-heading" id="review-domains">Correct by domain</h2>
+        <ul className="timed-domains" role="list">
+          {Object.entries(review.by_domain).map(([domain, { correct, total }]) => (
+            <li key={domain}>
+              <span>{DOMAIN[domain] ?? domain}</span>
+              <span className="hint timed-domain-count">{correct} / {total}</span>
+              <div className="meter-track" aria-hidden="true"><span style={{ width: `${total ? 100 * correct / total : 0}%` }} /></div>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="panel timed-question-panel" aria-labelledby="review-questions">
         <h2 className="timed-heading" id="review-questions">Questions</h2>
-        <ol className="timed-questions">
+        <ol className="timed-questions" role="list">
           {review.items.map(row => {
             const item = items.get(row.item_id);
             const retrying = retryId === row.attempt_id && item;
             const headingId = `review-${row.attempt_id}`;
             if (row.redacted) return (
-              <li className="timed-panel" key={row.attempt_id}>
+              <li className="timed-question" key={row.attempt_id}>
                 <h3 className="timed-question-heading" id={headingId}>
                   <span className="timed-question-number" aria-label={`Question ${row.n}`}>{row.n}</span> {DOMAIN[row.domain] ?? row.domain}
                 </h3>
-                <p className="hint">Hidden for now. This question is waiting on its cold retry from another module.</p>
+                <p className="hint timed-question-note">Hidden for now. This question is waiting on its cold retry from another module.</p>
               </li>
             );
+            const domain = DOMAIN[row.domain] ?? row.domain;
+            const skill = row.skill_id?.split(".").at(-1);
+            const skillLabel = skill ? LONG_SKILL_LABELS[skill] ?? capitalize(skill.replace(/[-_]+/g, " ")) : null;
+            const mark = row.correct ? "correct" : row.answer === null ? "blank" : "miss";
             return (
-              <li className="timed-panel" key={row.attempt_id}>
-                <div className="row spread">
+              <li className="timed-question" key={row.attempt_id}>
+                <div className="timed-question-top">
                   <h3 className="timed-question-heading" id={headingId} tabIndex={-1}>
-                    <span className="timed-question-number" aria-label={`Question ${row.n}`}>{row.n}</span> {DOMAIN[row.domain] ?? row.domain}
+                    <span className="timed-question-number"><span className="sr-only">Question </span>{row.n}</span>
+                    <span>{skillLabel ?? domain}{skillLabel && <span className="hint timed-question-domain">{domain}</span>}</span>
                   </h3>
-                  <span className={`pill ${row.correct ? "timed-correct" : "warn"}`}>{row.correct ? "Correct" : "Missed"}</span>
+                  <div className="row timed-markers">
+                    <span className={`pill timed-mark ${mark}`}>
+                      <span aria-hidden="true">{mark === "correct" ? "✓" : mark === "blank" ? "–" : "×"}</span>
+                      {mark === "correct" ? "Correct" : mark === "blank" ? "Blank" : "Missed"}
+                    </span>
+                    {row.flagged && <span className="pill timed-flag"><Icon name="flag" /> Flagged</span>}
+                  </div>
                 </div>
-                <div className="row timed-markers">
-                  <span>Your answer <b>{row.answer ?? "Blank"}</b></span>
-                  {row.flagged && <span className="pill timed-flag"><Icon name="flag" /> Flagged</span>}
-                  {row.over_pace && <span className="pill warn">Over pace</span>}
-                  {row.desmos_used && <span className="pill">Desmos used</span>}
-                  {row.seen_before && <span className="pill">Seen before</span>}
-                </div>
-                {row.entry_error && <p className="hint">{row.entry_error}</p>}
-                <div className="timed-elapsed">
-                  <div className="timed-time-bar" aria-hidden="true"><span style={{ width: `${100 * row.elapsed_ms / longest}%` }} /></div>
-                  <span className="hint">{(row.elapsed_ms / 1000).toFixed(1)} s</span>
+                <div className="timed-question-facts">
+                  <div className="row timed-markers hint">
+                    <span>Your answer <b>{row.answer ?? "Blank"}</b></span>
+                    {!retrying && row.revealed && !!row.key?.length && <span>Correct answer <b>{row.key.join(" or ")}</b></span>}
+                    <span className={row.over_pace ? "timed-over" : undefined}>
+                      {(row.elapsed_ms / 1000).toFixed(1)} s{row.over_pace && " · Over pace"}
+                    </span>
+                    {row.desmos_used && <span>Desmos used</span>}
+                    {row.seen_before && <span>Seen before</span>}
+                  </div>
+                  {row.entry_error && <p className="hint">{row.entry_error}</p>}
                 </div>
                 {retrying ? (
                   <div className="timed-retry" ref={retryPanel} tabIndex={-1} role="group" aria-labelledby={headingId}
@@ -166,12 +214,12 @@ function LoadReview({ id, api, ready }: { id: string; api: Api; ready: boolean }
                   <details className="timed-solution">
                     <summary>Answer and explanation</summary>
                     {row.key?.length ? <p>Correct answer <b>{row.key.join(" or ")}</b></p> : null}
-                    <Html html={row.rationale} />
+                    {row.rationale ? <Html html={row.rationale} /> : !row.solutions && <p className="hint timed-solution-empty">No explanation available.</p>}
                     {row.solutions && <SolutionTabs solutions={row.solutions} />}
                   </details>
                 ) : !row.correct && item ? (
-                  <button className="go" type="button" onClick={() => setRetryId(row.attempt_id)}>Retry it cold</button>
-                ) : <p className="hint">Answer review is unavailable for this question.</p>}
+                  <button className="btn secondary timed-retry-btn" type="button" onClick={() => setRetryId(row.attempt_id)}>Retry it cold</button>
+                ) : <p className="hint timed-question-note">Answer review is unavailable for this question.</p>}
               </li>
             );
           })}
@@ -191,9 +239,11 @@ export default function Page() {
   return (
     <Shell api={api} me={me}>
       <div className="view timed-view">
-        <header className="row spread">
-          <h1 className="title">Module review</h1>
-          <Link href="/timed/">Back to timed practice</Link>
+        <header className="page-head">
+          <div className="row spread">
+            <h1 className="title">Module review</h1>
+            <Link className="btn quiet" href="/timed/">Back to timed practice</Link>
+          </div>
         </header>
         <Suspense fallback={<p className="sub" role="status">Loading review…</p>}>
           <ReviewRoute api={api} ready={!!me} />

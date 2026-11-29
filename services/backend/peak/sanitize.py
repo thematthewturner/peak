@@ -133,7 +133,10 @@ class _Clean(HTMLParser):
             return
         kept = []
         for name, value in attrs:
-            if name in ATTRS and value is not None and not name.startswith("on"):
+            # Blanks in passages are "<span aria-hidden>______</span><span class=sr-only>blank</span>"; keep just that.
+            if (name, value) in (("class", "sr-only"), ("aria-hidden", "true")):
+                kept.append(f' {name}="{value}"')
+            elif name in ATTRS and value is not None and not name.startswith("on"):
                 if name == "src" and not _safe_src(value):
                     continue
                 kept.append(f' {name}="{escape(value, quote=True)}"')

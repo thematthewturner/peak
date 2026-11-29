@@ -2,9 +2,14 @@
 import SolutionTabs from "@/components/SolutionTabs";
 import type { Solved as SolvedItem } from "@/lib/types";
 
+/** Items imported before the sanitizer kept classes show a blank as `______</span><span>blank</span>`; hide that word visually. */
+export function fixBlanks(html: string): string {
+  return html.replace(/(_{3,}<\/span>)<span>blank<\/span>/g, '$1<span class="sr-only">blank</span>');
+}
+
 export function Html({ html, className = "" }: { html: string | null | undefined; className?: string }) {
   // Item HTML is sanitized to an allowlist when it is imported; this renders that safe subset.
-  return html ? <div className={`html ${className}`} dangerouslySetInnerHTML={{ __html: html }} /> : null;
+  return html ? <div className={`html ${className}`} dangerouslySetInnerHTML={{ __html: fixBlanks(html) }} /> : null;
 }
 
 export function ItemFigures({ figures, className }: { figures: string[]; className?: string }) {
@@ -19,7 +24,7 @@ export function ItemFigures({ figures, className }: { figures: string[]; classNa
 export default function Solved({ item, compact = false }: { item: SolvedItem; compact?: boolean }) {
   return (
     <div className={`solved ${compact ? "compact" : ""}`}>
-      {item.passage && <Html html={item.passage} className="passage solo" />}
+      {item.passage && <Html html={item.passage} className="passage" />}
       <Html html={item.stem} className="stem" />
       {item.format === "mc" && item.choices ? (
         <div className="choices">
@@ -29,7 +34,7 @@ export default function Solved({ item, compact = false }: { item: SolvedItem; co
         </div>
       ) : <p className="answer-line">Answer: <b>{item.key.join(" or ")}</b></p>}
       {item.rationale && (
-        <div className="explain"><span className="kind">How it&apos;s solved</span><Html html={item.rationale} /></div>
+        <div className="card explain"><span className="kind">How it&apos;s solved</span><Html html={item.rationale} /></div>
       )}
       {item.solutions && <SolutionTabs solutions={item.solutions} />}
     </div>

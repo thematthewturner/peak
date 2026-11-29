@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import Shell from "@/components/Shell";
 import { timedRunHref } from "@/components/timed/useTimedSaver";
-import { capitalize } from "@/lib/format";
 import { useSession } from "@/lib/me";
 import { ApiError } from "@/lib/session";
 import { formatClock, remainingSeconds, serverOffset } from "@/lib/timed/clock";
@@ -31,12 +30,12 @@ function Resume({ active }: { active: Active }) {
   const label = module.kind === "paced" || module.kind === "micro"
     ? `${TIMED_SECTIONS[module.section]} · ${module.label}` : module.label;
   return (
-    <section className="banner row spread">
+    <section className="card row spread">
       <div>
         <h2 className="timed-heading">{label}</h2>
         <p className="sub timed-clock" role="timer">{formatClock(left)} left</p>
       </div>
-      <Link className="go timed-action" href={timedRunHref(module.id)}>Resume</Link>
+      <Link className="go" href={timedRunHref(module.id)}>Resume</Link>
     </section>
   );
 }
@@ -44,6 +43,7 @@ function Resume({ active }: { active: Active }) {
 function SectionLadder({ section, stage, busy, start }: {
   section: Section; stage: Stage; busy: boolean; start: (section: Section, kind: Kind) => void;
 }) {
+  const { recommended } = stage;
   const descriptions: Record<Kind, string> = {
     paced: "10 questions with a time cap on each.",
     micro: "10 to 15 mixed questions at module pace.",
@@ -51,35 +51,51 @@ function SectionLadder({ section, stage, busy, start }: {
     hard_m2: "Harder questions, hardest first, to practice staying composed.",
   };
   return (
-    <section className="timed-panel" aria-labelledby={`${section}-ladder`}>
-      <h2 className="timed-heading" id={`${section}-ladder`}>{TIMED_SECTIONS[section]}</h2>
-      <ol className="timed-stages" aria-label="Stamina ladder">
-        {STAGES.map((name, index) => (
-          <li key={name} aria-current={stage.stage === index + 1 ? "step" : undefined}>
-            {stage.stage === index + 1 ? <>{stage.name} <span className="hint">· Current stage</span></> : name}
-          </li>
-        ))}
+    <section className="panel timed-ladder" aria-labelledby={`${section}-ladder`}>
+      <header className="row spread">
+        <h2 className="timed-heading" id={`${section}-ladder`}>{TIMED_SECTIONS[section]}</h2>
+        <span className="chip timed-stage-chip">Stage {stage.stage} of {STAGES.length}</span>
+      </header>
+      <ol className="timed-stages" role="list" aria-label="Stamina ladder">
+        {STAGES.map((name, index) => {
+          const step = index + 1;
+          const current = stage.stage === step;
+          return (
+            <li key={name} aria-current={current ? "step" : undefined} data-complete={step < stage.stage || undefined}>
+              <span className="timed-node" aria-hidden="true">{step}</span>
+              <span>{current ? stage.name : name}{step < stage.stage && <span className="sr-only"> (complete)</span>}</span>
+            </li>
+          );
+        })}
       </ol>
-      <div className="timed-stack">
-        <p>{stage.detail}</p>
-        <p className="sub">
-          {stage.sessions_at_stage} {stage.sessions_at_stage === 1 ? "session" : "sessions"} at this stage
-          {stage.recent_accuracy !== null ? ` · ${ACCURACY.format(stage.recent_accuracy)} on recent first tries`
-            : stage.stage < 6 ? " · No recent first tries yet" : null}
-        </p>
-        <p className="sub">{stage.promote_rule}</p>
-        {stage.stage === 6 && (
-          <div className="row">
-            <a href="https://bluebook.collegeboard.org" target="_blank" rel="noreferrer">Open Bluebook</a>
-            <Link href="/progress/#bm-source">Log a score in Progress</Link>
-          </div>
-        )}
-        <p><b>Recommended timed set</b> · {capitalize(TIMED_KIND_NAMES[stage.recommended])}</p>
+      <div className="timed-stage-body">
+        <div className="timed-stage-detail">
+          <p className="sub">{stage.detail}</p>
+          <p className="hint">
+            {stage.sessions_at_stage} {stage.sessions_at_stage === 1 ? "session" : "sessions"} at this stage
+            {stage.recent_accuracy !== null ? ` · ${ACCURACY.format(stage.recent_accuracy)} on recent first tries`
+              : stage.stage < 6 ? " · No recent first tries yet" : null}
+          </p>
+          <p className="hint">{stage.promote_rule}</p>
+          {stage.stage === 6 && (
+            <div className="row timed-bluebook">
+              <a href="https://bluebook.collegeboard.org" target="_blank" rel="noreferrer">Open Bluebook</a>
+              <Link href="/progress/#bm-source">Log a score in Progress</Link>
+            </div>
+          )}
+        </div>
+        <div className="timed-start">
+          <button className="go" type="button" disabled={busy} aria-describedby={`${section}-${recommended}-detail`}
+            onClick={() => start(section, recommended)}>
+            Start {TIMED_KIND_NAMES[recommended]} · Recommended
+          </button>
+          <p className="hint" id={`${section}-${recommended}-detail`}>{descriptions[recommended]}</p>
+        </div>
       </div>
-      <ul className="timed-starts">
-        {KINDS.map(kind => (
-          <li key={kind}>
-            <button className={kind === stage.recommended ? "go" : "timed-secondary"} type="button" disabled={busy}
+      <ul className="timed-starts" role="list">
+        {KINDS.filter(kind => kind !== recommended).map(kind => (
+          <li className="timed-start" key={kind}>
+            <button className="btn secondary" type="button" disabled={busy}
               aria-describedby={`${section}-${kind}-detail`} onClick={() => start(section, kind)}>
               Start {TIMED_KIND_NAMES[kind]}
             </button>
@@ -137,7 +153,7 @@ export default function TimedPicker() {
   return (
     <Shell api={api} me={me}>
       <div className="view timed-view">
-        <h1 className="title">Timed practice</h1>
+        <header className="page-head"><h1 className="title">Timed practice</h1></header>
         {error && <p className="err" role="alert">{error}</p>}
         {!picker && (error
           ? <button className="go" type="button" onClick={() => { setError(""); setLoadAttempt(n => n + 1); }}>Try again</button>
