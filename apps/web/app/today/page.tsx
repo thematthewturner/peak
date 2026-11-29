@@ -1,11 +1,13 @@
 "use client";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import Shell from "@/components/Shell";
 import Topo from "@/components/Topo";
 import { capitalize, daysToSat, DOMAIN, greeting } from "@/lib/format";
 import { useSession } from "@/lib/me";
-import type { Preview, SkillMap, Stats } from "@/lib/types";
+import { TIMED_KIND_NAMES, TIMED_SECTIONS } from "@/lib/timed/labels";
+import type { Ladder, Preview, SkillMap, Stats } from "@/lib/types";
 
 // One focused card that answers "what should I work on today?", says why in one sentence, and starts.
 // The set behind it is mostly that skill, mixed with others (the score guide's interleaving); "Just this
@@ -32,6 +34,7 @@ export default function Today() {
   const [active, setActive] = useState<{ id: string; left: number; total: number } | null>(null);
   const [skills, setSkills] = useState<SkillMap>({});
   const [stats, setStats] = useState<Stats | null>(null);
+  const [ladder, setLadder] = useState<Ladder | null>(null);
   const [change, setChange] = useState(false);
   const [error, setError] = useState("");
 
@@ -39,6 +42,7 @@ export default function Today() {
     if (!me) return;
     api<SkillMap>("/skills").then(setSkills).catch(() => {});
     api<Stats>("/stats").then(setStats).catch(() => {});
+    api<Ladder>("/timed/ladder").then(setLadder).catch(() => {});
     api<{ id: string; left: number; total: number } | null>("/sessions/active").then(setActive).catch(() => {});
   }, [api, me]);
   useEffect(() => {
@@ -58,10 +62,14 @@ export default function Today() {
     if (only && preview.focus_skill) q.set("only_skill", preview.focus_skill);
     router.push(`/session/?${q}`);
   }, [active, preview, minutes, section, only, router]);
-  const onKey = useCallback((e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); start(); } }, [start]);
+  const onKey = useCallback((e: KeyboardEvent) => {
+    if (e.key === "Enter" && !(e.target instanceof Element && e.target.closest("a"))) { e.preventDefault(); start(); }
+  }, [start]);
 
   const days = daysToSat();
   const focus = preview?.focus_skill ? skills[preview.focus_skill] : undefined;
+  const timedSection = (section ?? focus?.section ?? preview?.section) === "rw" ? "rw" : "math";
+  const timedStage = ladder?.[timedSection];
   const ph = phase(days, (stats?.latest_total ?? null) !== null);
   const count = (k: string) => preview?.blocks.find((b) => b.key === k)?.count ?? 0;
   const parts = [
@@ -111,6 +119,8 @@ export default function Today() {
             {error && <p className="err" role="alert">{error}</p>}
           </section>
         )}
+
+        {timedStage && <p><Link className="hint" href="/timed/">Timed practice: {TIMED_SECTIONS[timedSection]} stage {timedStage.stage}, {timedStage.stage === 6 ? "a full Bluebook test" : `a ${TIMED_KIND_NAMES[timedStage.recommended]}`}</Link></p>}
 
         <div className="context">
           <div className="ctx">

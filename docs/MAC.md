@@ -1,6 +1,6 @@
 # Peak on the Mac
 
-Peak v1 runs entirely on Addison's MacBook: one process serves the screens and the data on `127.0.0.1`.
+Peak runs entirely on Addison's MacBook: one process serves the screens and the data on `127.0.0.1`.
 There is no server, no account to manage, and nothing leaves the machine.
 
 ## First-time setup (about 10 minutes)
@@ -43,6 +43,13 @@ Open **Peak** from Spotlight or Finder and drag it to the Dock. It opens straigh
 - **Where the data lives:** `~/Library/Application Support/Peak` (database, backups). Turn on Time Machine.
 - **Backups:** Peak copies the database to `backups/` every time it opens and keeps the last 14.
 - **Logs:** `~/Library/Logs/Peak.log`.
+- **Timed practice:** Open Timed in the sidebar or press `Cmd+6` to pick a set or resume one in progress. The runner opens the module review after you submit.
+
+## Desmos in timed practice
+
+Set `NEXT_PUBLIC_DESMOS_API_KEY` in the environment when running `npm run build` in `apps/web` to embed the graphing
+calculator. Without the build-time key, the Desmos panel opens the College Board testing calculator in your default
+browser. PRD D4 is still open while the API key and private-use terms are confirmed.
 
 ## Updating
 
@@ -69,8 +76,7 @@ added for the sign-in page:
 cd services/backend && uv run python -m peak.local add-parent matt
 ```
 
-## Known v1 limits
+## Known limits
 
 - The Dock shows Peak's icon and name while Peak runs.
-- Timed mode (the Bluebook-style runner) is not in v1. It ships before May 15, 2027.
 - The key check (`peak.keycheck`) works but needs an Anthropic key; see `docs/DATA.md`.
