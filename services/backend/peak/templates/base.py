@@ -215,15 +215,16 @@ def entry_forms(value, *, prefer_decimal: bool = False) -> list[str]:
             d //= 2
         while d % 5 == 0:
             d //= 5
-        if d == 1:  # terminating: the decimal is the same value, listed so the reveal shows both
-            forms.append(sign + fmt_decimal(a))
-        else:  # repeating: as many digits as fit, rounded or truncated (official rule)
+        exact = sign + fmt_decimal(a) if d == 1 else None
+        if exact and validate_entry(exact).ok:  # terminating and it fits: same value, listed so the reveal shows both
+            forms.append(exact)
+        else:  # repeating, or terminating but too long (11.375): as many digits as fit, rounded or truncated
             for lead in ([str(int(a))] if a >= 1 else ["0", ""]):
                 places = limit - len(sign) - len(lead) - 1
                 if places < 1:
                     continue
                 scale = 10 ** places
-                for n in (round(a * scale), int(a * scale)):
+                for n in (int((a * scale + Fraction(1, 2)) // 1), int(a * scale // 1)):  # half up, then truncated
                     whole, frac = divmod(n, scale)
                     if (str(whole) if whole else lead) != lead:
                         continue  # rounding carried into the whole part
@@ -378,7 +379,7 @@ def check_numeric(rendered: dict, truth) -> list[str]:
     keys = rendered.get("key") or []
     if not keys or entry_value(keys[0]) != exact:
         return [f"key {keys[:1]} != independent value {sgn(q)}"]
-    bad = [k for k in keys[1:] if not _grid_close(k, exact)]
+    bad = [k for k in keys[1:] if not _permitted(k, exact)]
     probs = [f"accepted entry {k} is not the value {sgn(q)}" for k in bad]
     for wrong in rendered.get("distractor_traps") or {}:
         if entry_value(wrong) == exact:
@@ -409,48 +410,47 @@ def mathml_arity_problems(html: str) -> list[str]:
     return out
 
 
-_NUM = re.compile(r"\d+(?:\.\d+)?")
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text.replace(MINUS, "-"))
+
+
+def final_step(rendered: dict) -> str:
+    """The explicit conclusion every path ends on: the choice letter and its text, or the entry to type."""
+    key = rendered.get("key") or []
+    if rendered.get("format") == "mc":
+        return t(f"Answer: choice {key[0]}, ") + (rendered.get("choices") or {}).get(key[0], "") + t(".")
+    others = f" (or {', '.join(key[1:3])})" if len(key) > 1 else ""
+    return t(f"Answer: enter {key[0]}{others}.")
 
 
 def paths_reach_key(rendered: dict) -> list[str]:
-    """PRD F13: both paths reach the key. Every number in the key answer must appear in each path's steps."""
+    """PRD F13: both paths reach the key. The LAST step of each path must state an accepted answer: for multiple
+    choice the keyed letter and its exact choice text, for numeric entry one of the accepted entries as a whole token
+    (so a path stopping at the boundary 3 can't pass on the 4 in b^2 - 4ac)."""
+    key = rendered.get("key") or []
     probs = []
     for sol in rendered.get("solutions") or []:
-        if not _path_reaches(rendered, sol):
-            probs.append(f"{sol.get('path')} path never reaches the key {_answers(rendered)[:1]!r}")
+        steps = sol.get("steps") or []
+        last = plain_text(steps[-1]) if steps else ""
+        if rendered.get("format") == "mc":
+            choice = plain_text((rendered.get("choices") or {}).get(key[0], "")) if key else ""
+            ok = bool(key) and f"choice {key[0]}," in last and bool(choice) and _squash(choice) in _squash(last)
+        else:
+            ok = any(re.search(rf"(?<![\w./-]){re.escape(k)}(?![\w/]|\.\d)", last) for k in key)
+        if not ok:
+            probs.append(f"{sol.get('path')} path never reaches the key: its last step is {last[:60]!r}")
     return probs
 
 
-def _answers(rendered: dict) -> list[str]:
-    """Every accepted way the answer can appear: the keyed choice's text, or any accepted numeric entry."""
-    key = rendered.get("key") or []
-    if rendered.get("format") == "mc":
-        return [plain_text((rendered.get("choices") or {}).get(k, "")) for k in key[:1]]
-    return list(key)
-
-
-def _path_reaches(rendered: dict, sol: dict) -> bool:
-    have = set(_NUM.findall(" ".join(plain_text(step) for step in sol.get("steps") or [])))
-    return any(set(_NUM.findall(a)) <= have for a in _answers(rendered) if _NUM.findall(a))
-
-
 def end_paths_at_answer(rendered: dict) -> dict:
-    """Each path ends where she lands: the choice to pick, or what to enter. A path that already states the
-    answer is left alone; the check in paths_reach_key then guards that every path reaches the key."""
+    """Every path ends on an explicit final step stating the answer (choice letter and text, or the entry to type),
+    whatever the steps before it say; paths_reach_key then checks that last step."""
     key = rendered.get("key") or []
     sols = rendered.get("solutions") or []
     if not key or not sols:
         return rendered
-    if rendered.get("format") == "mc":
-        final = t(f"That's choice {key[0]}: ") + (rendered.get("choices") or {}).get(key[0], "")
-    else:
-        final = t(f"Enter {key[0]}.")
-    out = []
-    for sol in sols:
-        if not _path_reaches(rendered, sol):
-            sol = {**sol, "steps": [*sol.get("steps", []), final]}
-        out.append(sol)
-    return {**rendered, "solutions": out}
+    final = final_step(rendered)
+    return {**rendered, "solutions": [{**sol, "steps": [*sol.get("steps", []), final]} for sol in sols]}
 
 
 def generic_problems(family: Family, rendered: dict) -> list[str]:
@@ -509,19 +509,19 @@ def generic_problems(family: Family, rendered: dict) -> list[str]:
     return probs
 
 
-def _grid_close(entry: str, exact: Fraction) -> bool:
-    """A rounded or truncated decimal entry is within one unit of its last digit of the exact value."""
+def _permitted(entry: str, exact: Fraction) -> bool:
+    """An alternate key is the exact value, or one of the official full-precision roundings/truncations of it.
+    (A tolerance test would let ["7/3", "2"] through: an integer has zero decimal places.)"""
     v = entry_value(entry)
     if v is None:
         return False
-    places = len(entry.split(".", 1)[1]) if "." in entry else 0
-    return abs(v - exact) < Fraction(1, 10 ** places)
+    return v == exact or entry in entry_forms(sp.Rational(exact.numerator, exact.denominator))
 
 
 def _approx_family(key: list[str]) -> bool:
-    """A repeating-decimal key lists the exact fraction plus its rounded/truncated decimals; those agree to the grid."""
+    """The key lists the exact value first, then only its permitted grid forms."""
     exact = entry_value(key[0])
-    return exact is not None and all(_grid_close(k, exact) for k in key)
+    return exact is not None and all(_permitted(k, exact) for k in key)
 
 
 def key_value(rendered: dict) -> Fraction | None:

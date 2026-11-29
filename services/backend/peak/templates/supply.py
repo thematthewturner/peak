@@ -7,6 +7,7 @@ variety, and a family listed in `avoid_families` (the family of the miss a ticke
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterable, Iterator
 
 from sqlalchemy import select
@@ -39,9 +40,12 @@ def _candidates(db, fam: Family, difficulty: str, attempted: set[str], skip: set
         if (it.difficulty == difficulty and it.status == "verified" and not it.benchmark_locked
                 and it.id not in skip and _fingerprint(it) not in used):
             yield it
-    # 2. New seeds of this difficulty.
+    # 2. New seeds of this difficulty. Seeds are examined in order and every one up to the last stored seed was
+    # already examined (stored, or rejected as a duplicate or a failed verification), so the bounded search resumes
+    # after it instead of re-spending its budget on the same duplicates every call.
+    examined = [s for s in by_seed if fam.difficulty_for(s) == difficulty]
     tries = 0
-    for seed in fam.seeds_for(difficulty):
+    for seed in fam.seeds_for(difficulty, max(examined) + 1 if examined else 0):
         if seed in by_seed:
             continue
         tries += 1
@@ -60,27 +64,43 @@ def _candidates(db, fam: Family, difficulty: str, attempted: set[str], skip: set
 
 
 def template_supply(db, user_id: str, *, skill_id: str, difficulty: str, n: int, exclude: Iterable[str] = (),
-                    avoid_families: Iterable[str] = ()) -> list[Item]:
+                    avoid_families: Iterable[str] = (), formats: dict[str, int] | None = None) -> list[Item]:
     """Up to `n` persisted, verified template Items for this skill and difficulty that this user has never
-    attempted, none of them in `exclude` (item ids), drawn round-robin across the skill's families."""
+    attempted, none of them in `exclude` (item ids), drawn round-robin across the skill's families.
+
+    Families already used by the items in `exclude` (the rest of the plan or module) go last, so one-at-a-time
+    callers still rotate. `formats` caps the count per item format ({"numeric": 2, "mc": 1}) for a timed cell's
+    numeric/MC quota. Nothing is committed: new instances join the caller's transaction."""
+    exclude = set(exclude)
     avoid = set(avoid_families)
     fams = [f for f in families_for(skill_id) if f"tpl:{f.name}" not in avoid and difficulty in f.levels]
+    if formats is not None:
+        fams = [f for f in fams if formats.get(f.format, 0) > 0]
     if n <= 0 or not fams:
         return []
+    used = Counter(db.scalars(select(Item.family_id).where(Item.id.in_(exclude)))) if exclude else Counter()
+    fams.sort(key=lambda f: used[f"tpl:{f.name}"])  # stable: registry order breaks ties
     attempted = set(db.scalars(select(Attempt.item_id).where(Attempt.user_id == user_id)))
-    skip = attempted | set(exclude)
-    streams = [_candidates(db, f, difficulty, attempted, skip) for f in fams]
+    skip = attempted | exclude
+    left = dict(formats) if formats is not None else None
+    streams = [(f, _candidates(db, f, difficulty, attempted, skip)) for f in fams]
     out: list[Item] = []
     while streams and len(out) < n:
-        for s in list(streams):
-            it = next(s, None)
+        for entry in list(streams):
+            fam, stream = entry
+            if left is not None and left.get(fam.format, 0) <= 0:
+                streams.remove(entry)
+                continue
+            it = next(stream, None)
             if it is None:
-                streams.remove(s)
+                streams.remove(entry)
                 continue
             if it.id in skip:
                 continue
             skip.add(it.id)
             out.append(it)
+            if left is not None:
+                left[fam.format] -= 1
             if len(out) >= n:
                 break
     return out

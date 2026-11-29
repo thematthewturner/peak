@@ -30,6 +30,13 @@ class LinearSystemConstant(b.Family):
     format = "numeric"
     cosmetic = ("costume",)
 
+    def fingerprint(self, params: dict) -> str:
+        """Only what the question shows: the infinitely-many variant writes c in place of c2, so c2 can't make
+        two identical systems count as different (fresh) questions."""
+        if params.get("mode") == "many":
+            params = {k: v for k, v in params.items() if k != "c2"}
+        return super().fingerprint(params)
+
     def sample(self, rng: random.Random, difficulty: str) -> dict:
         def one(rng):
             a1, b1, c1 = rng.randint(2, 9), rng.randint(2, 9), rng.randint(2, 15)

@@ -6,8 +6,10 @@ import random
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from ..db import now, uid
 from ..models import Item
 from .base import Family, end_paths_at_answer, generic_problems
 
@@ -80,14 +82,16 @@ def stored(db, source_ref: str) -> Item | None:
 
 
 def store(db, inst: Instance) -> Item:
+    """Insert inside the CALLER's transaction and never commit: a planner preview that rolls back leaves nothing.
+    A concurrent insert of the same (origin, source_ref) is absorbed by ON CONFLICT DO NOTHING. (A SAVEPOINT would
+    not do on SQLite: pysqlite opens no transaction before the first write, so the savepoint starts one and its
+    RELEASE commits it.)"""
     item = to_item(inst)
-    db.add(item)
-    try:
-        db.commit()
-    except IntegrityError:  # materialized concurrently: (origin, source_ref) is unique, so keep the first
-        db.rollback()
-        item = stored(db, inst.source_ref)
-    return item
+    values = {c.key: getattr(item, c.key) for c in Item.__table__.columns}
+    values.update(id=uid(), created=now(), version=1)
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    db.execute(insert(Item).values(**values).on_conflict_do_nothing(index_elements=["origin", "source_ref"]))
+    return stored(db, inst.source_ref)
 
 
 def materialize(db, family: Family | str, seed: int) -> Item | None:

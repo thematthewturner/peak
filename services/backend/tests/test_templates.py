@@ -220,6 +220,7 @@ def test_solutions_are_revealed_with_the_key_never_before(clients, db):
     seed_skills(db)
     _, student = clients
     item = materialize(db, "quad_vertex_value", 2)
+    db.commit()  # materialize joins the caller's transaction; the API reads committed rows
     key = json.loads(item.key)[0]
     wrong = next(L for L in "ABCD" if L != key)
     first = student.post("/api/attempts", json={"item_id": item.id, "idempotency_key": "t-reveal-1", "answer": wrong,
@@ -235,6 +236,7 @@ def test_the_requested_quantity_trap_names_the_cause(clients, db):
     seed_skills(db)
     _, student = clients
     item = materialize(db, "quad_vertex_value", 1)
+    db.commit()
     traps = json.loads(item.content)["distractor_traps"]
     letter = next(L for L, t in traps.items() if t == "requested_quantity")
     assert trap_for(item, letter) == "requested_quantity" and trap_for(item, json.loads(item.key)[0]) is None
@@ -285,3 +287,133 @@ def test_attempts_table_untouched_by_supply(clients, db):
     seed_skills(db)
     template_supply(db, user_id(clients), skill_id=get("hidden_powers").skill_id, difficulty="hard", n=2)
     assert db.scalar(select(func.count()).select_from(Attempt)) == 0
+
+
+# ---- regressions from the cross-vendor review (Codex Astra, merge f057dc9) ------------------------
+def test_long_terminating_decimal_accepts_its_grid_forms():
+    """P1: 91/8 = 11.375 doesn't fit five characters, so 11.38 (rounded) and 11.37 (truncated) must be keys."""
+    assert tb.entry_forms(tb.sp.Rational(91, 8)) == ["91/8", "11.38", "11.37"]
+    assert tb.entry_forms(tb.sp.Rational(-91, 8)) == ["-91/8", "-11.38", "-11.37"]
+    item = Item(format="numeric", key=json.dumps(build("linear_system_constant", 5).rendered["key"]))
+    assert all(item_svc.grade(item, e) == (True, None) for e in ("91/8", "11.37", "11.38"))
+    assert item_svc.grade(item, "11.4") == (False, None)
+
+
+def test_an_invalid_alternate_key_fails_verification():
+    """An alternate key must be the exact value or a permitted rounding/truncation: ['7/3', '2'] is rejected."""
+    R = tb.sp.Rational
+    inst = build("sum_product_roots", 1)
+    bad = {**inst.rendered, "key": ["7/3", "2"]}
+    assert tb.check_numeric(bad, R(7, 3))
+    assert any("disagree" in p for p in tb.generic_problems(get("sum_product_roots"), bad))
+    assert tb.check_numeric({**inst.rendered, "key": tb.entry_forms(R(7, 3))}, R(7, 3)) == []
+
+
+@pytest.mark.parametrize("name", FAMILIES)
+def test_every_path_ends_on_an_explicit_answer_step(name):
+    """Each path's LAST step states the answer (choice letter and text, or the entry). A path that stops at a
+    boundary is caught even when the key's digits appear earlier (discriminant_k seed 14: the 4 in b^2 - 4ac)."""
+    inst = build(name, 14)
+    for sol in inst.rendered["solutions"]:
+        assert tb.plain_text(sol["steps"][-1]).startswith("Answer:")
+    if name == "discriminant_k":  # the reviewer's case: the Desmos path stopped at the boundary 3, key 4
+        cut = {**inst.rendered, "solutions": [{**s, "steps": s["steps"][:-1]} for s in inst.rendered["solutions"]]}
+        assert inst.rendered["key"] == ["4"]
+        assert any(p.startswith("desmos path never reaches the key") for p in tb.paths_reach_key(cut))
+
+
+def test_fingerprint_ignores_c2_in_the_infinitely_many_variant():
+    fam = get("linear_system_constant")
+    a, b2 = build(fam, 262), build(fam, 337)
+    assert a.params["mode"] == b2.params["mode"] == "many" and a.params["c2"] != b2.params["c2"]
+    assert a.rendered["stem"] == b2.rendered["stem"] and fam.fingerprint(a.params) == fam.fingerprint(b2.params)
+
+
+def test_the_worked_example_is_never_the_question_she_is_on(clients, db):
+    seed_skills(db)
+    uid, (_, student) = user_id(clients), clients
+    sid = get("circle_standard_form").skill_id
+    active = session_plan.pick(db, uid, skill_id=sid)  # what she's answering (no attempt yet)
+    db.commit()
+    ex = student.post(f"/api/skills/{sid}/example", json={"idempotency_key": "ex-regress-1", "item_id": active.id}).json()
+    assert ex["id"] != active.id and ex["key"] and [s["path"] for s in ex["solutions"]] == ["algebra", "desmos"]
+    db.expire_all()
+    worked = db.scalar(select(Attempt).where(Attempt.idempotency_key == "ex-regress-1"))
+    assert json.loads(worked.params) == json.loads(db.get(Item, ex["id"]).content)["template"]["params"]
+
+
+def test_supply_resumes_past_duplicate_seeds(clients, db):
+    """Easy cofunction_trig used to stall at 19 distinct items: every call re-spent its budget on the same
+    duplicate seeds from zero. Seeds up to the last stored one are already examined, so the search resumes."""
+    seed_skills(db)
+    uid = user_id(clients)
+    sid = get("cofunction_trig").skill_id
+    served = set()
+    for i in range(24):
+        got = template_supply(db, uid, skill_id=sid, difficulty="easy", n=1)
+        if not got:
+            break
+        served.add(json.loads(got[0].content)["template"]["fingerprint"])
+        item_svc.record_attempt(db, user_id=uid, item=got[0], idempotency_key=f"t-resume-{i:03d}", answer="A")
+    assert len(served) > 19
+
+
+def test_one_at_a_time_picks_rotate_families(clients, db):
+    seed_skills(db)
+    uid = user_id(clients)
+    sid = get("quad_vertex_value").skill_id
+    first = session_plan.pick(db, uid, skill_id=sid, difficulty="medium")
+    second = session_plan.pick(db, uid, skill_id=sid, difficulty="medium", exclude={first.id})
+    assert {first.family_id, second.family_id} == {"tpl:quad_vertex_value", "tpl:exp_base_rate"}
+
+
+def test_timed_template_fill_keeps_the_numeric_quota_and_reveals_paths(clients, db):
+    from peak import timed
+
+    seed_skills(db)
+    for dom in ("algebra", "problem_solving_data_analysis", "geometry_trigonometry"):
+        for name in OFFICIAL_SKILLS[dom]:
+            for diff in ("easy", "medium", "hard"):
+                official(db, skill_id(dom, name), n=2, diff=diff)
+    _, student = clients
+    module = student.post("/api/timed/modules", json={"section": "math", "kind": "module"}).json()
+    db.expire_all()
+    adv = [i for i in (db.get(Item, it["id"]) for it in module["items"]) if i.origin == "template"]
+    quota = sum(numeric for d, _, _, numeric in timed.blueprint("math", "module", 22) if d == "advanced_math")
+    assert len(adv) == 8 and quota > 0 and sum(i.format == "numeric" for i in adv) == quota
+    answers = {it["id"]: {"answer": json.loads(db.get(Item, it["id"]).key)[0], "flagged": False, "eliminated": [],
+                          "elapsed_ms": 30_000, "changes": 0} for it in module["items"]}
+    assert student.put(f"/api/timed/modules/{module['id']}/responses",
+                       json={"seq": 1, "responses": answers}).status_code == 200
+    review = student.post(f"/api/timed/modules/{module['id']}/submit", json={"idempotency_key": "t-sub-0001"}).json()
+    rows = {r["item_id"]: r for r in review["items"]}
+    assert all(rows[i.id]["revealed"] and rows[i.id]["solutions"] for i in adv)
+    db.expire_all()
+    for i in adv:
+        a = db.scalar(select(Attempt).where(Attempt.item_id == i.id))
+        assert json.loads(a.params) == json.loads(i.content)["template"]["params"]
+
+
+def test_a_session_preview_saves_no_template_items(clients, db):
+    seed_skills(db)
+    _, student = clients
+    r = student.get("/api/sessions/preview", params={"minutes": 25, "section": "math"})
+    assert r.status_code == 200 and r.json()["questions"] > 0
+    db.expire_all()
+    assert db.scalar(select(func.count()).select_from(Item).where(Item.origin == "template")) == 0
+
+
+def test_radius_for_diameter_is_a_requested_quantity_miss(clients, db):
+    from peak.templates import REQUESTED_QUANTITY_TRAPS
+
+    seed_skills(db)
+    _, student = clients
+    seed = next(s for s in range(1, 300, 3) if build("circle_standard_form", s).params["ask"] == "diameter")
+    item = materialize(db, "circle_standard_form", seed)
+    db.commit()
+    letter = next(L for L, t in json.loads(item.content)["distractor_traps"].items() if t == "radius_vs_diameter")
+    att = student.post("/api/attempts", json={"item_id": item.id, "idempotency_key": "t-rvd-0001", "answer": letter,
+                                              "confidence": "sure"}).json()
+    d = student.post(f"/api/attempts/{att['attempt_id']}/diagnose", json={"cold_retry_correct": True}).json()
+    assert d["cause"] == "requested_quantity"
+    assert "forgot_sqrt" not in REQUESTED_QUANTITY_TRAPS and "sign_slip" not in REQUESTED_QUANTITY_TRAPS

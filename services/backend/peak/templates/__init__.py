@@ -29,6 +29,13 @@ def skills() -> set[str]:
     return {f.skill_id for f in ALL}
 
 
+# Distractor tags that mean "answered a different quantity than the one asked" (PRD s5.2 requested quantity:
+# x vs 6x, radius vs diameter, one root vs the sum, percent of vs percent change). Other tags in the same families
+# (sign_slip, forgot_sqrt, ...) are not quantity errors.
+REQUESTED_QUANTITY_TRAPS = frozenset({"requested_quantity", "radius_vs_diameter", "percent_of_vs_change",
+                                      "one_root_not_sum"})
+
+
 def trap_for(item, answer: str | None) -> str | None:
     """The named trap her answer fell into on a template item (MC letter or numeric value), if any."""
     if item is None or item.origin != "template" or not answer:
@@ -47,5 +54,5 @@ def trap_for(item, answer: str | None) -> str | None:
 from .materialize import build, materialize  # noqa: E402
 from .supply import template_supply  # noqa: E402
 
-__all__ = ["Family", "REGISTRY", "build", "families_for", "get", "materialize", "skills",
+__all__ = ["Family", "REGISTRY", "REQUESTED_QUANTITY_TRAPS", "build", "families_for", "get", "materialize", "skills",
            "template_supply", "trap_for"]
