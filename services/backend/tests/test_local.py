@@ -86,4 +86,5 @@ def test_launcher_prepares_a_fresh_mac_data_folder_and_backs_up(tmp_path):
     assert again.returncode == 0, again.stderr
     b = run_local("backup", home=home)
     assert b.returncode == 0, b.stderr and Path(b.stdout.strip()).exists()
-    assert len(list((home / "backups").glob("peak-*.db"))) == 1
+    # One safety backup before the second prepare changed anything, plus the explicit one.
+    assert len(list((home / "backups").glob("peak-*.db"))) == 2

@@ -2,33 +2,9 @@ import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { DESMOS } from "@/lib/timed/store";
 import { Icon } from "./art";
 
-const API_KEY = process.env.NEXT_PUBLIC_DESMOS_API_KEY;
-const SAT_CALCULATOR = "https://www.desmos.com/testing/cb-digital-sat/graphing";
-const SAT_OPTIONS = { images: false, folders: false, notes: false, defaultLogModeRegressions: true };
-
-type DesmosApi = {
-  GraphingCalculator: (element: HTMLElement, options: typeof SAT_OPTIONS & { invertedColors: boolean }) => {
-    destroy: () => void;
-    updateSettings: (settings: { invertedColors: boolean }) => void;
-  };
-};
-
-let script: Promise<DesmosApi> | undefined;
-function loadDesmos(key: string): Promise<DesmosApi> {
-  script ??= new Promise((resolve, reject) => {
-    const element = document.createElement("script");
-    element.async = true;
-    element.src = `https://www.desmos.com/api/v1.11/calculator.js?apiKey=${encodeURIComponent(key)}`;
-    element.onload = () => {
-      const { Desmos } = window as Window & { Desmos?: DesmosApi };
-      if (Desmos) resolve(Desmos);
-      else reject(new Error("Desmos did not load"));
-    };
-    element.onerror = () => reject(new Error("Desmos did not load"));
-    document.head.append(element);
-  });
-  return script;
-}
+// College Board's own Desmos, exactly the calculator she gets on test day. It's Desmos's public page, so it needs
+// no API key, shows no trial badge and never expires; it does need the internet, like the real test's calculator.
+const SAT_CALCULATOR = "https://www.desmos.com/testing/collegeboard/graphing";
 
 export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag }: {
   width: number;
@@ -37,29 +13,21 @@ export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag
   onClose: () => void;
   onDrag: (dragging: boolean) => void;
 }) {
-  const mount = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; left: number } | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [online, setOnline] = useState(true);
+  // Once the calculator has loaded it stays mounted, so a brief network drop never wipes her graph mid-module.
+  const [loaded, setLoaded] = useState(false);
+  const [frameKey, setFrameKey] = useState(0);
+  const reload = () => { setLoaded(false); setFrameKey(k => k + 1); };
 
   useEffect(() => {
-    if (!API_KEY) return;
-    const target = mount.current;
-    let cancelled = false;
-    let cleanUp: (() => void) | undefined;
-    void loadDesmos(API_KEY).then(({ GraphingCalculator }) => {
-      if (cancelled || !target) return;
-      const scheme = window.matchMedia("(prefers-color-scheme: dark)");
-      const calculator = GraphingCalculator(target, { ...SAT_OPTIONS, invertedColors: scheme.matches });
-      const syncTheme = () => calculator.updateSettings({ invertedColors: scheme.matches });
-      scheme.addEventListener("change", syncTheme);
-      cleanUp = () => {
-        scheme.removeEventListener("change", syncTheme);
-        calculator.destroy();
-      };
-    }).catch(() => { if (!cancelled) setFailed(true); });
+    const sync = () => setOnline(navigator.onLine);
+    sync();
+    window.addEventListener("online", sync);
+    window.addEventListener("offline", sync);
     return () => {
-      cancelled = true;
-      cleanUp?.();
+      window.removeEventListener("online", sync);
+      window.removeEventListener("offline", sync);
     };
   }, []);
 
@@ -79,16 +47,20 @@ export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag
         <div className="tr-desmos__head">
           <Icon name="graph" />
           <h2 className="tr-desmos__title" id="tr-desmos-title">Desmos graphing calculator</h2>
+          <button className="tr-desmos__reload" type="button" onClick={reload}
+            title="Reload the calculator if it didn't load (your graph is cleared)">Reload</button>
           <button className="tr-icon-btn" type="button" aria-label="Collapse calculator" title="Collapse (⇧D)"
             onClick={onClose}><Icon name="collapse" /></button>
         </div>
         <div className="tr-desmos__embed">
-          {API_KEY && !failed ? <div className="tr-desmos__mount" data-capture-keys ref={mount} />
+          {(online || loaded) && <iframe key={frameKey} className="tr-desmos__frame" src={SAT_CALCULATOR}
+            title="Desmos graphing calculator, College Board version" allow="clipboard-read; clipboard-write"
+            referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} />}
+          {!online && (loaded
+            ? <p className="tr-desmos__offline" role="status">Offline. Your graph is still here; Desmos reconnects on its own.</p>
             : <div className="tr-desmos__fallback">
-              <p>The SAT graphing calculator opens in a new tab.</p>
-              <button className="tr-btn tr-btn--primary" type="button"
-                onClick={() => window.open(SAT_CALCULATOR, "_blank", "noopener")}>Open Desmos</button>
-            </div>}
+              <p>Desmos needs the internet. Reconnect and it opens here, the same calculator as on test day.</p>
+            </div>)}
         </div>
       </aside>
       <div className="tr-resizer" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls="tr-desmos"
