@@ -115,26 +115,74 @@ def test_read_only_commands_never_change_the_database(tmp_path):
     assert json.loads(run("count", home=home, tmp_path=tmp_path).stdout)["questions_ready"] == 0
 
 
-def test_two_backups_in_the_same_second_never_share_a_file(tmp_path):
+def test_same_second_backups_get_their_own_files_and_restore_latest_takes_the_newest(tmp_path):
     home = tmp_path / "Peak"
     assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
-    a, b = local._unique(home / "backups", "x"), None
-    a.parent.mkdir(exist_ok=True)
-    a.write_bytes(b"")
-    b = local._unique(home / "backups", "x")
-    assert a != b and not b.exists()
+    first = local.backup(home)
+    with sqlite3.connect(home / "peak.db") as conn:
+        conn.execute("INSERT INTO forms (id, label, status) VALUES ('f1', 'in the second backup', 'unseen')")
+    second = local.backup(home)
+    assert first != second and first.exists() and second.exists()
+    assert local._backups(home)[-1] == second  # by creation, not by name
+    lock = local.single_instance(home)
+    try:
+        restored, _, _ = local.restore_locked(home, "latest")
+    finally:
+        lock.close()
+    assert restored == second
+
+
+def test_a_restore_whose_upgrade_fails_puts_the_original_back(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    saved = local.backup(home)
+    with sqlite3.connect(home / "peak.db") as conn:
+        conn.execute("INSERT INTO forms (id, label, status) VALUES ('f1', 'her latest work', 'unseen')")
+    lock = local.single_instance(home)
+    try:
+        _, kept, _ = local.restore_locked(home, str(saved))
+        local._undo_restore(home, kept)
+    finally:
+        lock.close()
+    with sqlite3.connect(home / "peak.db") as conn:
+        assert conn.execute("SELECT label FROM forms").fetchall() == [("her latest work",)]
+
+
+def test_restoring_the_live_database_onto_itself_is_refused(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    out = run("restore", str(home / "peak.db"), home=home, tmp_path=tmp_path)
+    assert out.returncode != 0 and "live database itself" in out.stderr
+
+
+def test_an_unreadable_database_is_an_error_not_an_empty_bank(tmp_path):
+    home = tmp_path / "Peak"
+    home.mkdir()
+    (home / "peak.db").write_bytes(b"\x00" * 4096)
+    out = run("count", home=home, tmp_path=tmp_path)
+    assert out.returncode != 0 and "couldn't be read" in out.stderr
+
+
+def test_data_changing_commands_wait_for_peak_to_close(tmp_path):
+    home = tmp_path / "Peak"
+    assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
+    held = local.single_instance(home)
+    try:
+        out = run("prepare", home=home, tmp_path=tmp_path)
+    finally:
+        held.close()
+    assert out.returncode != 0 and "Quit Peak first" in out.stderr
 
 
 def test_nothing_changes_when_the_safety_backup_cannot_be_made(tmp_path):
     home = tmp_path / "Peak"
     assert run("prepare", home=home, tmp_path=tmp_path).returncode == 0
     before = _digest(home / "peak.db")
-    (home / "backups").mkdir(exist_ok=True)
-    os.chmod(home / "backups", 0o500)  # e.g. a full or unwritable disk
-    try:
-        out = run("import", str(tmp_path / "missing.jsonl"), home=home, tmp_path=tmp_path)
-    finally:
-        os.chmod(home / "backups", 0o700)
+    import shutil
+
+    shutil.rmtree(home / "backups", ignore_errors=True)
+    (home / "backups").write_text("a file where the backups folder should be")  # fails for any user, even root
+    out = run("import", str(tmp_path / "missing.jsonl"), home=home, tmp_path=tmp_path)
     assert out.returncode != 0 and "safety backup" in out.stderr
     assert _digest(home / "peak.db") == before
 

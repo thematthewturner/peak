@@ -189,36 +189,51 @@ def counts() -> dict:
         }
 
 
-def _unique(folder: Path, prefix: str, suffix: str = ".db") -> Path:
-    """A dated path that doesn't exist yet: two backups in the same second never share a file."""
+def _reserve(folder: Path, prefix: str) -> Path:
+    """Create (and so reserve) a new dated file: two backups in the same second, or from two processes, never
+    share one."""
     stem = f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}"
-    target, n = folder / f"{stem}{suffix}", 1
-    while target.exists():
-        target, n = folder / f"{stem}-{n}{suffix}", n + 1
-    return target
+    n = 0
+    while True:
+        target = folder / (f"{stem}.db" if n == 0 else f"{stem}-{n}.db")
+        try:
+            os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            return target
+        except FileExistsError:
+            n += 1
+
+
+def _backups(home: Path, prefix: str = "peak") -> list[Path]:
+    """Backups oldest to newest by when they were made (names alone misorder two from the same second)."""
+    return sorted((home / "backups").glob(f"{prefix}-*.db"), key=lambda f: (f.stat().st_mtime_ns, f.name))
+
+
+def _ro_uri(path: Path) -> str:
+    return Path(path).resolve().as_uri() + "?mode=ro"  # as_uri escapes ? and # in folder names
 
 
 def backup(home: Path, keep: int = 14, prefix: str = "peak") -> Path:
-    """Consistent copy via SQLite's online backup API, safe while Peak is open. Only the dated launch backups
-    (prefix "peak") rotate; a "before-restore" copy is kept until someone deletes it. Raises on any failure, so a
-    caller about to change data can stop instead of going on without a recovery point."""
+    """Consistent copy via SQLite's online backup API, read-only on the live database and safe while Peak is open.
+    Only the dated launch backups (prefix "peak") rotate. Raises on any failure, leaving no half-made or unverified
+    copy behind, so a caller about to change data can stop instead of going on without a recovery point."""
     folder = home / "backups"
     folder.mkdir(exist_ok=True, mode=0o700)
-    target = _unique(folder, prefix)
-    src, dst = sqlite3.connect(home / "peak.db"), sqlite3.connect(target)
+    target = _reserve(folder, prefix)
     try:
-        src.backup(dst)
-        dst.execute("PRAGMA journal_mode=DELETE")  # one self-contained file: no -wal/-shm beside each backup
+        src, dst = sqlite3.connect(_ro_uri(home / "peak.db"), uri=True), sqlite3.connect(target)
+        try:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")  # one self-contained file: no -wal/-shm beside each backup
+        finally:
+            src.close()
+            dst.close()
+        if _quick_check(target) != "ok":
+            raise sqlite3.DatabaseError("the backup copy failed its integrity check")
     except BaseException:
-        dst.close()
-        target.unlink(missing_ok=True)
+        for path in (target, Path(f"{target}-wal"), Path(f"{target}-shm")):
+            path.unlink(missing_ok=True)
         raise
-    finally:
-        src.close()
-        dst.close()
-    if _quick_check(target) != "ok":
-        raise sqlite3.DatabaseError("the backup copy failed its integrity check")
-    for old in sorted(folder.glob("peak-*.db"))[:-keep]:
+    for old in _backups(home)[:-keep]:
         for path in (old, Path(f"{old}-wal"), Path(f"{old}-shm")):
             path.unlink(missing_ok=True)
     return target
@@ -296,18 +311,28 @@ def open_window(url: str, *, window: bool) -> None:
 
 def _quick_check(db: Path) -> str:
     try:
-        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+        conn = sqlite3.connect(_ro_uri(db), uri=True)
+        try:
             return conn.execute("PRAGMA quick_check").fetchone()[0]
+        finally:
+            conn.close()
     except sqlite3.DatabaseError as error:
         return f"unreadable ({type(error).__name__})"
 
 
-def _scalar(db: Path, sql: str):
+def _scalar(db: Path, sql: str, *, strict: bool = False):
+    """One value from a read-only query. Lenient (None on error) for diagnostics; strict raises, so a count of an
+    unreadable database is never mistaken for an empty one."""
     try:
-        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+        conn = sqlite3.connect(_ro_uri(db), uri=True)
+        try:
             row = conn.execute(sql).fetchone()
             return row[0] if row else None
+        finally:
+            conn.close()
     except sqlite3.Error:
+        if strict:
+            raise
         return None
 
 
@@ -353,7 +378,7 @@ def doctor(home: Path) -> list[dict]:
         add("her history", True, f"{answers} answers saved")
     else:
         add("database", False, "not created yet: open Peak once", level="warn")
-    backups = sorted((home / "backups").glob("peak-*.db"))
+    backups = _backups(home)
     if backups:
         age = (time.time() - backups[-1].stat().st_mtime) / 86400
         add("latest backup", age <= 7, f"{backups[-1].name} ({age:.0f} days old, {len(backups)} kept)", level="warn")
@@ -399,12 +424,12 @@ def is_peak_backup(path: Path) -> str | None:
     return None
 
 
-def restore_locked(home: Path, source: str) -> tuple[Path, Path | None]:
-    """Put a backup back. The caller holds Peak's lock (and keeps it through the upgrade that follows). The live
-    database and its -wal/-shm files are moved aside byte for byte, never read, so even a damaged one is kept and
-    never blocks the restore."""
+def restore_locked(home: Path, source: str) -> tuple[Path, Path | None, Path]:
+    """Put a backup back; the caller holds Peak's lock through the upgrade that follows. The backup is copied and
+    verified into a staging file first, and only then swapped in: the live database and its -wal/-shm files are moved
+    aside byte for byte (never read, so a damaged one never blocks this). Returns (source, kept_aside, staged_from)."""
     if source == "latest":
-        found = sorted((home / "backups").glob("peak-*.db"))
+        found = _backups(home)
         if not found:
             raise SystemExit("There are no backups yet.")
         path = found[-1]
@@ -412,26 +437,52 @@ def restore_locked(home: Path, source: str) -> tuple[Path, Path | None]:
         path = Path(source).expanduser().resolve()
     if not path.is_file():
         raise SystemExit(f"No backup at {path}")
+    db = home / "peak.db"
+    if db.exists() and path.resolve() == db.resolve():
+        raise SystemExit("That's the live database itself; pick a file from the backups folder.")
     problem = is_peak_backup(path)
     if problem:
         raise SystemExit(f"That file can't be restored: {problem}. Nothing was changed.")
-    db = home / "peak.db"
+    folder = home / "backups"
+    folder.mkdir(exist_ok=True, mode=0o700)
+    staged = _reserve(folder, "restoring")
+    try:
+        src, dst = sqlite3.connect(_ro_uri(path), uri=True), sqlite3.connect(staged)
+        try:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            src.close()
+            dst.close()
+        if _quick_check(staged) != "ok":
+            raise SystemExit("The restored copy didn't verify (is the disk full?). Nothing was changed.")
+    except BaseException:
+        staged.unlink(missing_ok=True)
+        raise
     kept = None
     if db.exists():
-        folder = home / "backups"
-        folder.mkdir(exist_ok=True, mode=0o700)
-        kept = _unique(folder, "before-restore")
+        kept = _reserve(folder, "before-restore")
         os.replace(db, kept)
         for side in ("-wal", "-shm"):
             if Path(f"{db}{side}").exists():
                 os.replace(f"{db}{side}", f"{kept}{side}")
-    src, dst = sqlite3.connect(f"file:{path}?mode=ro", uri=True), sqlite3.connect(db)
-    try:
-        src.backup(dst)
-    finally:
-        src.close()
-        dst.close()
-    return path, kept
+    os.replace(staged, db)
+    return path, kept, staged
+
+
+def _undo_restore(home: Path, kept: Path | None) -> None:
+    """Put the original database back after a restore whose upgrade failed."""
+    db = home / "peak.db"
+    failed = _reserve(home / "backups", "failed-restore")
+    os.replace(db, failed)
+    for side in ("-wal", "-shm"):
+        if Path(f"{db}{side}").exists():
+            os.replace(f"{db}{side}", f"{failed}{side}")
+    if kept is not None:
+        os.replace(kept, db)
+        for side in ("-wal", "-shm"):
+            if Path(f"{kept}{side}").exists():
+                os.replace(f"{kept}{side}", f"{db}{side}")
 
 
 def _print_checks(checks: list[dict]) -> None:
@@ -457,13 +508,20 @@ def _log_uncaught(log) -> None:
 
 
 def _read_only_counts(home: Path) -> dict:
+    """Zeros only when there's no database yet; an unreadable one is an error, never 'empty'."""
     db = home / "peak.db"
-    return {
-        "questions_ready": _scalar(db, "SELECT count(*) FROM items WHERE status = 'verified'") or 0,
-        "questions_held": _scalar(db, "SELECT count(*) FROM items WHERE status != 'verified'") or 0,
-        "answers": _scalar(db, "SELECT count(*) FROM attempts") or 0,
-        "fixes": _scalar(db, "SELECT count(*) FROM tickets") or 0,
-    } if db.exists() else {"questions_ready": 0, "questions_held": 0, "answers": 0, "fixes": 0}
+    if not db.exists():
+        return {"questions_ready": 0, "questions_held": 0, "answers": 0, "fixes": 0}
+    try:
+        return {
+            "questions_ready": _scalar(db, "SELECT count(*) FROM items WHERE status = 'verified'", strict=True) or 0,
+            "questions_held": _scalar(db, "SELECT count(*) FROM items WHERE status != 'verified'", strict=True) or 0,
+            "answers": _scalar(db, "SELECT count(*) FROM attempts", strict=True) or 0,
+            "fixes": _scalar(db, "SELECT count(*) FROM tickets", strict=True) or 0,
+        }
+    except sqlite3.Error as error:
+        raise SystemExit(f"Peak's database couldn't be read ({type(error).__name__}). Run: "
+                         "uv run python -m peak.local doctor") from None
 
 
 def main(argv=None):
@@ -527,8 +585,14 @@ def main(argv=None):
         except AlreadyRunning:
             raise SystemExit("Quit Peak first (Peak menu > Quit Peak), then run restore again.") from None
         try:
-            restored, kept = restore_locked(home, args.file)
-            prepare(args.student)  # an older backup is brought up to today's schema
+            restored, kept, _ = restore_locked(home, args.file)
+            try:
+                prepare(args.student)  # an older backup is brought up to today's schema
+            except Exception:
+                log.exception("restore upgrade failed", extra={"stage": "restore"})
+                _undo_restore(home, kept)
+                raise SystemExit("The backup couldn't be brought up to date, so the original data was put back. "
+                                 f"Details are in {log_dir() / 'peak.log'}.") from None
             result = {"restored": str(restored), "kept_aside": str(kept) if kept else None, **counts()}
         finally:
             lock.close()
@@ -536,7 +600,12 @@ def main(argv=None):
         print(json.dumps(result, indent=1))
         return
 
-    # ---- everything below may change the database: back it up first, or stop ---------------------
+    # ---- everything below may change the database: hold the lock, back it up first, or stop ------
+    if lock is None:
+        try:
+            lock = single_instance(home)  # restore can never move files out from under an import or upgrade
+        except AlreadyRunning:
+            raise SystemExit("Quit Peak first (Peak menu > Quit Peak), then run this again.") from None
     backed_up = None
     if (home / "peak.db").exists():
         try:

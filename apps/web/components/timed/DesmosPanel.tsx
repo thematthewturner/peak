@@ -17,6 +17,8 @@ export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag
   const [online, setOnline] = useState(true);
   // Once the calculator has loaded it stays mounted, so a brief network drop never wipes her graph mid-module.
   const [loaded, setLoaded] = useState(false);
+  const [frameKey, setFrameKey] = useState(0);
+  const reload = () => { setLoaded(false); setFrameKey(k => k + 1); };
 
   useEffect(() => {
     const sync = () => setOnline(navigator.onLine);
@@ -45,11 +47,13 @@ export default function DesmosPanel({ width, maxWidth, onResize, onClose, onDrag
         <div className="tr-desmos__head">
           <Icon name="graph" />
           <h2 className="tr-desmos__title" id="tr-desmos-title">Desmos graphing calculator</h2>
+          <button className="tr-desmos__reload" type="button" onClick={reload}
+            title="Reload the calculator if it didn't load (your graph is cleared)">Reload</button>
           <button className="tr-icon-btn" type="button" aria-label="Collapse calculator" title="Collapse (⇧D)"
             onClick={onClose}><Icon name="collapse" /></button>
         </div>
         <div className="tr-desmos__embed">
-          {(online || loaded) && <iframe className="tr-desmos__frame" src={SAT_CALCULATOR}
+          {(online || loaded) && <iframe key={frameKey} className="tr-desmos__frame" src={SAT_CALCULATOR}
             title="Desmos graphing calculator, College Board version" allow="clipboard-read; clipboard-write"
             referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} />}
           {!online && (loaded
