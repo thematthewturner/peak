@@ -3,7 +3,7 @@
 **Peak is a local Mac app** (see `docs/MAC.md`). One process on 127.0.0.1 serves the screens (a static export) and
 the data (SQLite in `~/Library/Application Support/Peak`). The hosted path in `docs/LAUNCH.md` is dormant.
 
-## v2 "Test-ready" (built; plan and model routing in `docs/V2.md`)
+## Peak 1.0 (Nov 29, 2026): v1's coaching plus the v2 "Test-ready" build (plan and model routing in `docs/V2.md`)
 - **Timed** (`/timed`): a stamina ladder per section (untimed → paced → micro-set → full module → Hard Module 2 →
   Bluebook) that recommends the next step, and starts any of them
 - **Runner**: module assembled to the official blueprint (22 Math / 27 R&W, domain mix, R&W in official order, Hard

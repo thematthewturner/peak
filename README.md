@@ -125,9 +125,9 @@ npm run typecheck && npm run lint && npm test
 Every change passes the full suites before it lands (330+ backend tests, the template audit, and the web checks), and
 CI runs them on every pull request.
 
-## How v2 was made
+## How Peak 1.0 was built
 
-v2 was built by several AI models working together, each given the role it won in a head-to-head on Peak's own work:
+Peak 1.0 was built by several AI models working together, each given the role it won in a head-to-head on Peak's own work:
 
 - **Captain:** Claude Opus led, merged and verified.
 - **Runner design:** Claude Fable 5.2.
