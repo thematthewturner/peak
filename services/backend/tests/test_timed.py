@@ -9,6 +9,7 @@ from peak import timed
 from peak.models import Attempt, Benchmark, Event, Item, Session, Ticket
 from peak.seed import seed_skills
 from peak.taxonomy import OFFICIAL_SKILLS, skill_id
+from peak.db import study_day
 
 MATH = ["algebra", "advanced_math", "problem_solving_data_analysis", "geometry_trigonometry"]
 RW = ["craft_and_structure", "information_and_ideas", "standard_english_conventions", "expression_of_ideas"]
@@ -1005,7 +1006,6 @@ def test_an_expired_module_is_released_when_practice_starts(clients, db, monkeyp
 
 
 def test_guided_warmup_defers_a_reattempt_sitting_in_the_running_module(clients, db):
-    from datetime import date
 
     from peak import session_plan
     bank(db)
@@ -1018,11 +1018,11 @@ def test_guided_warmup_defers_a_reattempt_sitting_in_the_running_module(clients,
     db.add(a)
     db.flush()
     t = Ticket(user_id=uid, skill_id=origin.skill_id, origin_attempt_id=a.id, cause="execution",
-               micro_skill="sign_slips", state="RETRY_DUE", repaired_at=(date.today() - timedelta(days=3)).isoformat(),
-               next_due=date.today().isoformat())
+               micro_skill="sign_slips", state="RETRY_DUE", repaired_at=(study_day() - timedelta(days=3)).isoformat(),
+               next_due=study_day().isoformat())
     db.add(t)
     db.commit()
-    plan = session_plan.build(db, uid, 45, date.today(), seed=1, section="math")
+    plan = session_plan.build(db, uid, 45, study_day(), seed=1, section="math")
     assert origin.id not in {s.get("item_id") for s in plan["steps"]}
     assert not set(m_id["id"] for m_id in m["items"]) & {s.get("item_id") for s in plan["steps"]}
     assert not any(s.get("ticket_id") == t.id for s in plan["steps"])  # its fresh proof waits too
@@ -1109,7 +1109,6 @@ def test_no_timed_session_ever_carries_a_cold_retry(clients, db):
 
 
 def test_guided_build_grades_an_expired_module_before_reading_due_tickets(clients, db, monkeypatch):
-    from datetime import date
 
     from peak import session_plan
     bank(db)
@@ -1124,12 +1123,12 @@ def test_guided_build_grades_an_expired_module_before_reading_due_tickets(client
     db.add(a)
     db.flush()
     t = Ticket(user_id=uid, skill_id=target["skill_id"], origin_attempt_id=a.id, cause="content_gap",
-               state="TRANSFER_DUE", repaired_at=(date.today() - timedelta(days=9)).isoformat(),
-               next_due=date.today().isoformat())
+               state="TRANSFER_DUE", repaired_at=(study_day() - timedelta(days=9)).isoformat(),
+               next_due=study_day().isoformat())
     db.add(t)
     db.commit()
     travel(monkeypatch, 35 * 60 + 31)  # she walked away; the blank module reopens the ticket once it is graded
-    plan = session_plan.build(db, uid, 45, date.today(), seed=2, section="math")
+    plan = session_plan.build(db, uid, 45, study_day(), seed=2, section="math")
     db.expire_all()
     assert db.get(Ticket, t.id).state == "REOPENED"
     assert not any(s.get("ticket_id") == t.id for s in plan["steps"])  # no proof for a ticket no longer due

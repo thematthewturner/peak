@@ -1,7 +1,7 @@
 """Math templates (PRD F12) and dual solutions (F13): every family verifies, determinism by seed, the verification gate,
 fresh supply, the planner fallback, the ticket rule, the reveal, and W1's assembler hook."""
 import json
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -17,6 +17,7 @@ from peak.templates import REGISTRY, families_for, get, materialize, template_su
 from peak.templates import base as tb
 from peak.templates.__main__ import main as cli
 from peak.templates.materialize import build
+from peak.db import study_day
 
 FAMILIES = sorted(REGISTRY)
 OFFICIAL_IDS = {skill_id(d, n) for d, names in OFFICIAL_SKILLS.items() for n in names}
@@ -208,10 +209,10 @@ def test_same_template_family_cannot_count_but_another_family_can(db):
         materialize(db, "discriminant_k", 1)
     assert miss_item.skill_id == other_family.skill_id == sid
     t = tickets.Ticket(id="t", origin_family_id=ticket_service.family_of(miss_item), state=tickets.State.RETRY_DUE,
-                       repaired_on=date.today() - timedelta(days=3))
+                       repaired_on=study_day() - timedelta(days=3))
 
     def ev(item, n):
-        return tickets.Evidence(attempt_id=f"a{n}", correct=True, on=date.today(), family_id=ticket_service.family_of(item))
+        return tickets.Evidence(attempt_id=f"a{n}", correct=True, on=study_day(), family_id=ticket_service.family_of(item))
     assert tickets.classify(t, ev(same_family, 1)) == (False, "same item family as the original miss")
     assert tickets.classify(t, ev(other_family, 2))[0] is True
 

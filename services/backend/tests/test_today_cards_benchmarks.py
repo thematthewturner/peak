@@ -1,7 +1,8 @@
 import json
-from datetime import date, timedelta
+from datetime import timedelta
 
 from peak.models import Card, Ticket
+from peak.db import study_day
 from tests.test_items_api import make_item
 
 
@@ -21,11 +22,11 @@ def test_today_counts_due_verifications_and_school_throttle(clients, db):
     r = student.post("/api/attempts", json={"item_id": item.id, "idempotency_key": "key-40001", "answer": "A"}).json()
     t = student.post(f"/api/attempts/{r['attempt_id']}/ticket", json={"cause": "content_gap"}).json()
     row = db.get(Ticket, t["id"])
-    row.state, row.next_due = "RETRY_DUE", date.today().isoformat()
+    row.state, row.next_due = "RETRY_DUE", study_day().isoformat()
     db.commit()
     kinds = {b["kind"] for b in student.get("/api/today?minutes=25").json()["blocks"]}
     assert "verification" in kinds
-    student.post("/api/school-tests", json={"title": "Alg 2 test", "on_date": (date.today() + timedelta(days=2)).isoformat()})
+    student.post("/api/school-tests", json={"title": "Alg 2 test", "on_date": (study_day() + timedelta(days=2)).isoformat()})
     throttled = student.get("/api/today?minutes=40").json()
     assert throttled["throttled"] and throttled["minutes"] == 5 and throttled["deferred_verifications"] == 1
 
@@ -38,7 +39,7 @@ def test_cards_seed_review_and_schedule(clients, db):
     r = student.post(f"/api/cards/{cid}/review", json={"correct": True, "confidence": "sure", "elapsed_ms": 1000}).json()
     assert r["rating"] == 4
     assert cid not in [c["id"] for c in student.get("/api/cards/due").json()]
-    assert db.get(Card, cid).due > date.today().isoformat()
+    assert db.get(Card, cid).due > study_day().isoformat()
 
 
 def test_card_ownership(clients, db):
