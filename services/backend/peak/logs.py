@@ -8,9 +8,11 @@ exceptions are reduced to their class plus code frames (file:line:function).
 import contextvars
 import json
 import logging
+import os
 import sys
 import traceback
 from datetime import datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from . import config
@@ -103,16 +105,28 @@ def setup(service):
     """Configure root logging once per process."""
     global _service
     _service = service
-    handler = logging.StreamHandler(sys.stdout)
+    # The local app's commands print results on stdout, so its console logs go to stderr.
+    handler = logging.StreamHandler(sys.stderr if os.getenv("PEAK_LOCAL") == "1" else sys.stdout)
     if config.LOG_FORMAT == "json":
         handler.setFormatter(JsonFormatter())
     else:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
     root = logging.getLogger()
     root.handlers[:] = [handler]
+    # The Mac app also keeps its own rotating file (PEAK_LOG_FILE, set by peak.local): JSON lines, the same
+    # allowlist, five files of 1 MB, so the log can never grow without bound or hold content.
+    log_file = os.getenv("PEAK_LOG_FILE")
+    if log_file:
+        try:
+            Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+            rotating = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=5, encoding="utf-8")
+            rotating.setFormatter(JsonFormatter())
+            root.handlers.append(rotating)
+        except OSError:
+            pass  # an unwritable log folder must never stop Peak
     root.setLevel(config.LOG_LEVEL)
     # httpx logs every request line at INFO; provider calls are logged by Peak instead.
-    for noisy in ("httpx", "httpx2", "httpcore", "anthropic", "uvicorn.access"):
+    for noisy in ("httpx", "httpx2", "httpcore", "anthropic", "uvicorn.access", "alembic"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 

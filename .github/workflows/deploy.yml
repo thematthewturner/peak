@@ -15,7 +15,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    # Peak runs as a local Mac app; the hosted path is dormant (docs/LAUNCH.md). Set the repository variable
+    # PEAK_HOSTED_DEPLOY=true (and the PEAK_OPS_* secrets) to turn deploys back on.
+    if: vars.PEAK_HOSTED_DEPLOY == 'true' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     environment: production
     timeout-minutes: 30
