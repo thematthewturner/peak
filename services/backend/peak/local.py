@@ -80,6 +80,10 @@ def prepare(student: str) -> None:
 
     with SessionLocal() as db:
         seed_skills(db)
+        from .templates.materialize import refresh_all
+
+        refresh_all(db)  # template rows made by an older family version get today's keys and paths
+        db.commit()
         if not db.scalar(select(User).where(User.username == student)):
             # Opening Peak uses the launcher's one-time token; this password is random and never shown.
             db.add(User(username=student, role="student", password_hash=passwords.hash(secrets.token_urlsafe(24))))

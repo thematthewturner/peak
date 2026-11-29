@@ -442,6 +442,46 @@ def paths_reach_key(rendered: dict) -> list[str]:
     return probs
 
 
+def states_answer(rendered: dict, step_html: str) -> bool:
+    """The step concludes with the key: for multiple choice the keyed choice's own text (its math, e.g. {12} or
+    (4)/(5), or the whole statement); for numeric entry an accepted entry or the exact value in built-up form."""
+    key = rendered.get("key") or []
+    if not key:
+        return False
+
+    def norm(text: str) -> str:  # one spelling for a fraction and a minus: (7)/(25) -> 7/25, U+2212 -> "-"
+        return re.sub(r"\((-?\d+)\)/\((\d+)\)", r"\1/\2", _squash(text))
+    last = norm(plain_text(step_html))
+    if rendered.get("format") == "mc":
+        choice = norm(plain_text((rendered.get("choices") or {}).get(key[0], "")))
+        return bool(choice) and choice in last
+    def spaced(text: str) -> str:  # same, but words stay apart so a token boundary still means something
+        return re.sub(r"\((-?\d+)\)/\((\d+)\)", r"\1/\2", text.replace(MINUS, "-"))
+    v = entry_value(key[0])
+    forms = set(key) | ({norm(plain_text(math(num(sp.Rational(v.numerator, v.denominator)))))} if v is not None else set())
+    said = spaced(plain_text(step_html))
+    return any(re.search(rf"(?<![\w./-]){re.escape(f)}(?![\w/]|\.\d)", said) for f in forms)
+
+
+def authored_path_problems(rendered: dict) -> list[str]:
+    """Each AUTHORED path (before the display-only "Answer:" line is added) must itself conclude with the key, so
+    a method that stops at a boundary (k = 3 when the key is 4) fails instead of being papered over."""
+    probs = []
+    for sol in rendered.get("solutions") or []:
+        steps = sol.get("steps") or []
+        if not steps or not states_answer(rendered, steps[-1]):
+            last = plain_text(steps[-1]) if steps else ""
+            probs.append(f"{sol.get('path')} path never reaches the key on its own: its last step is {last[:70]!r}")
+    return probs
+
+
+def without_answer_line(rendered: dict) -> dict:
+    """The authored paths of a stored item (its last step is the display-only "Answer:" line)."""
+    sols = [{**s, "steps": s["steps"][:-1] if s.get("steps") and plain_text(s["steps"][-1]).startswith("Answer:")
+             else s.get("steps", [])} for s in rendered.get("solutions") or []]
+    return {**rendered, "solutions": sols}
+
+
 def end_paths_at_answer(rendered: dict) -> dict:
     """Every path ends on an explicit final step stating the answer (choice letter and text, or the entry to type),
     whatever the steps before it say; paths_reach_key then checks that last step."""

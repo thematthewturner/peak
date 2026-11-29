@@ -11,7 +11,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ..db import now, uid
 from ..models import Item
-from .base import Family, end_paths_at_answer, generic_problems
+from .base import Family, authored_path_problems, end_paths_at_answer, generic_problems
 
 
 @dataclass
@@ -43,8 +43,10 @@ def build(family: Family | str, seed: int) -> Instance:
     fam = get(family) if isinstance(family, str) else family
     difficulty = fam.difficulty_for(seed)
     params = fam.sample(rng_for(fam.name, seed), difficulty)
-    rendered = end_paths_at_answer(fam.render(params))
-    problems = generic_problems(fam, rendered)
+    authored = fam.render(params)
+    problems = authored_path_problems(authored)  # the method itself reaches the key...
+    rendered = end_paths_at_answer(authored)  # ...then every path also ends on an explicit "Answer:" line
+    problems += generic_problems(fam, rendered)
     try:
         problems += fam.verify(params, rendered)
     except Exception as error:  # a verifier that can't decide is a failed verification, never a pass
@@ -94,6 +96,55 @@ def store(db, inst: Instance) -> Item:
     return stored(db, inst.source_ref)
 
 
+def _in_open_module(db, item_id: str) -> bool:
+    from ..models import Session
+
+    return any(item_id in (s.plan or "") for s in db.scalars(
+        select(Session).where(Session.mode == "timed", Session.ended.is_(None))))
+
+
+def refresh(db, item: Item) -> Item | None:
+    """Bring a stored row up to the current family code: re-render it from its (family, seed). A changed key, stem,
+    solutions or rationale is written back with a version bump (so 91/8 gains 11.37 and 11.38 even on an item made
+    before that rule); a row that no longer verifies is pulled. A row in a running timed module is left alone
+    (W1 withdraws an item whose version changes mid-module). Returns the servable item, or None."""
+    from . import REGISTRY
+
+    try:
+        name, seed = (item.source_ref or "").rsplit(":", 1)
+        fam = REGISTRY[name]
+        seed = int(seed)
+    except (KeyError, ValueError):
+        return item if item.status == "verified" else None
+    if item.status != "verified":
+        return None
+    inst = build(fam, seed)
+    if not inst.ok:
+        if not _in_open_module(db, item.id):
+            item.status = "pulled"
+            return None
+        return item
+    fresh = to_item(inst)
+    if (item.content, item.key, item.rationale) != (fresh.content, fresh.key, fresh.rationale) \
+            and not _in_open_module(db, item.id):
+        item.content, item.key, item.rationale = fresh.content, fresh.key, fresh.rationale
+        item.version += 1
+    return item
+
+
+def refresh_all(db) -> dict[str, int]:
+    """Refresh every stored template row (run after an upgrade; the caller commits)."""
+    out = {"checked": 0, "updated": 0, "pulled": 0}
+    for item in db.scalars(select(Item).where(Item.origin == "template", Item.status == "verified")).all():
+        before = item.version
+        out["checked"] += 1
+        if refresh(db, item) is None:
+            out["pulled"] += 1
+        elif item.version != before:
+            out["updated"] += 1
+    return out
+
+
 def materialize(db, family: Family | str, seed: int) -> Item | None:
     """The stored Item for (family, seed), creating it if verification passes. A failed instance is never stored."""
     from . import get
@@ -101,6 +152,6 @@ def materialize(db, family: Family | str, seed: int) -> Item | None:
     fam = get(family) if isinstance(family, str) else family
     existing = stored(db, f"{fam.name}:{seed}")
     if existing:
-        return existing if existing.status == "verified" else None
+        return refresh(db, existing)
     inst = build(fam, seed)
     return store(db, inst) if inst.ok else None

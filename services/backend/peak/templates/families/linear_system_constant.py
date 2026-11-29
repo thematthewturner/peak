@@ -140,6 +140,8 @@ class LinearSystemConstant(b.Family):
             why = (f"Infinitely many solutions means the same line wearing a disguise. To turn {a1}x into {b.sgn(a2)}x, multiply by "
                    f"{b.sgn(r)}, and the constant has to scale the same way: c = {c1}({b.sgn(r)}) = {b.sgn(key)}. Don't flip the ratio, "
                    f"and don't just copy the {c1}.")
+        algebra.append(b.t(f"So {name} = {b.sgn(key)}."))  # each path concludes with the answer it reached
+        desmos.append(b.t(f"Scaling the coefficients confirms {name} = {b.sgn(key)}."))
         return {"stem": stem, "choices": None, "format": "numeric", "key": b.entry_forms(key),
                 "distractor_traps": self._traps(P), "solutions": b.solutions(algebra, desmos, "algebra"),
                 "rationale": b.p(b.t(why)), "difficulty": P["_level"]}

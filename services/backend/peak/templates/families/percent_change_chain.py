@@ -51,6 +51,8 @@ class PercentChangeChain(b.Family):
             key = self._key(P)
             if not b.fits_entry(key) or key <= 0 or len(self._traps(P)) < 2:
                 raise b.Reject
+            if "/" in b.entry_forms(key, prefer_decimal=True)[0]:
+                raise b.Reject  # a percent or a price must be enterable as a decimal (never 513/4 for 128.25%)
             return P
         return b.draw(rng, one, tries=4000)
 
@@ -84,7 +86,7 @@ class PercentChangeChain(b.Family):
         else:
             final = self._final(P)
             cands = [("add_percents", final / added), ("wrong_base", final * (1 - p / 100) * (1 + q / 100)),
-                     ("percent_of_vs_change", final * m)]
+                     ("wrong_operation", final * m)]
         out, seen = {}, {self._key(P)}
         for trap, v in cands:
             v = sp.Rational(v.numerator, v.denominator) if isinstance(v, Fraction) else sp.Rational(v)

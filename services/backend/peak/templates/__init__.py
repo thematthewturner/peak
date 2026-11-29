@@ -29,11 +29,16 @@ def skills() -> set[str]:
     return {f.skill_id for f in ALL}
 
 
-# Distractor tags that mean "answered a different quantity than the one asked" (PRD s5.2 requested quantity:
-# x vs 6x, radius vs diameter, one root vs the sum, percent of vs percent change). Other tags in the same families
-# (sign_slip, forgot_sqrt, ...) are not quantity errors.
+# Distractor tags whose value is a DIFFERENT quantity than the one asked (PRD s5.2 requested quantity: x vs 6x,
+# radius vs diameter, one root vs the sum), checked against what each distractor computes:
+#   requested_quantity    the x of the vertex for its value; the multiplier 1.21 for the percent change
+#   radius_vs_diameter    radius for diameter, or the reverse
+#   percent_of_vs_change  96 (percent of) for 4 (percent change), or the reverse; dollars changed for the final price
+#   percent_from_base     121% (the multiplier as a percent) for the 21% change
+#   sum_product_swap      the product c/a when asked the sum, or the sum when asked the product
+# Wrong-operation or wrong-rule tags (sign_slip, forgot_sqrt, wrong_operation, ...) are not quantity errors.
 REQUESTED_QUANTITY_TRAPS = frozenset({"requested_quantity", "radius_vs_diameter", "percent_of_vs_change",
-                                      "one_root_not_sum"})
+                                      "percent_from_base", "sum_product_swap"})
 
 
 def trap_for(item, answer: str | None) -> str | None:

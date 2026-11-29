@@ -114,6 +114,7 @@ class RadicalExtraneous(b.Family):
         rationale = b.p(b.t(f"{moved} gives x = {b.sgn(r_ext)} or {r_ok}. Hands off {{{b.sgn(r_ext)}, {r_ok}}}! Plugging in "
                             f"{b.sgn(r_ext)} gives √{a * r_ext + c} = {b.sgn(r_ext - bb)}, and square roots don't spit out negatives, "
                             f"so {b.sgn(r_ext)} is an imposter. Keep {{{r_ok}}}, or graph both sides in Desmos for the one real meeting point."))
+        desmos.append(b.t("So the solution set is ") + choices[letter] + b.t("."))  # the answer the graph reached
         return {"stem": stem, "choices": choices, "format": "mc", "key": [letter], "distractor_traps": traps,
                 "solutions": b.solutions(algebra, desmos, "desmos"), "rationale": rationale, "difficulty": P["_level"]}
 

@@ -118,7 +118,8 @@ def test_failed_verification_is_never_stored_or_served(db, monkeypatch, clients)
     monkeypatch.setattr(type(fam), "verify", lambda self, p, r: ["independent check disagrees"])
     assert materialize(db, fam.name, 3) is None
     assert template_supply(db, user_id(clients), skill_id=fam.skill_id, difficulty="medium", n=3) == []
-    assert db.scalar(select(func.count()).select_from(Item).where(Item.origin == "template")) == 0
+    servable = select(func.count()).select_from(Item).where(Item.origin == "template", Item.status == "verified")
+    assert db.scalar(servable) == 0  # at most a non-servable search cursor is left
 
 
 def test_a_verifier_that_crashes_fails_closed(monkeypatch):
@@ -316,10 +317,9 @@ def test_every_path_ends_on_an_explicit_answer_step(name):
     inst = build(name, 14)
     for sol in inst.rendered["solutions"]:
         assert tb.plain_text(sol["steps"][-1]).startswith("Answer:")
-    if name == "discriminant_k":  # the reviewer's case: the Desmos path stopped at the boundary 3, key 4
-        cut = {**inst.rendered, "solutions": [{**s, "steps": s["steps"][:-1]} for s in inst.rendered["solutions"]]}
-        assert inst.rendered["key"] == ["4"]
-        assert any(p.startswith("desmos path never reaches the key") for p in tb.paths_reach_key(cut))
+    # Without the display line, the authored method itself still concludes with the key (discriminant_k seed 14
+    # used to stop at the boundary 3 with key 4).
+    assert tb.authored_path_problems(tb.without_answer_line(inst.rendered)) == []
 
 
 def test_fingerprint_ignores_c2_in_the_infinitely_many_variant():
@@ -417,3 +417,82 @@ def test_radius_for_diameter_is_a_requested_quantity_miss(clients, db):
     d = student.post(f"/api/attempts/{att['attempt_id']}/diagnose", json={"cold_retry_correct": True}).json()
     assert d["cause"] == "requested_quantity"
     assert "forgot_sqrt" not in REQUESTED_QUANTITY_TRAPS and "sign_slip" not in REQUESTED_QUANTITY_TRAPS
+
+
+# ---- regressions from the second Astra review (on dcf016f) ----------------------------------------
+def test_supply_cursor_advances_past_a_run_of_duplicates(clients, db):
+    """Easy hidden_powers: the 42nd distinct item is at seed 681, after 60+ duplicate seeds. A search that ends in
+    duplicates saves its cursor, so the next call continues instead of rescanning the same seeds forever."""
+    seed_skills(db)
+    uid = user_id(clients)
+    sid = get("hidden_powers").skill_id
+    served, empties = set(), 0
+    for i in range(80):
+        got = template_supply(db, uid, skill_id=sid, difficulty="easy", n=1)
+        if not got:
+            empties += 1
+            if empties > 4:
+                break
+            continue
+        served.add(json.loads(got[0].content)["template"]["fingerprint"])
+        item_svc.record_attempt(db, user_id=uid, item=got[0], idempotency_key=f"t-cursor-{i:03d}", answer="A")
+    assert len(served) >= 42
+    cursor = db.scalar(select(Item).where(Item.source_ref == "hidden_powers:cursor:easy"))
+    assert cursor is not None and cursor.status == "pulled" and not item_svc.servable(cursor, purpose="drill")
+
+
+def test_a_row_stored_before_a_fix_gets_the_current_key(clients, db):
+    """A legacy linear_system_constant:5 row with only ["91/8"] is refreshed when reused (and by refresh_all)."""
+    from peak.templates.materialize import refresh_all
+
+    seed_skills(db)
+    item = materialize(db, "linear_system_constant", 5)
+    item.key, version = '["91/8"]', item.version
+    db.commit()
+    again = materialize(db, "linear_system_constant", 5)
+    assert again.id == item.id and json.loads(again.key) == ["91/8", "11.38", "11.37"] and again.version == version + 1
+    assert item_svc.grade(again, "11.37") == (True, None)
+    again.key = '["91/8"]'
+    db.commit()
+    assert refresh_all(db) == {"checked": 1, "updated": 1, "pulled": 0}
+
+
+def test_an_authored_path_that_stops_short_fails_before_the_answer_line(monkeypatch):
+    """discriminant_k seed 14: the Desmos method must itself reach 4 (the least integer above the boundary 3);
+    the display-only "Answer:" line can't stand in for it."""
+    fam = get("discriminant_k")
+    inst = build(fam, 14)
+    assert "least integer is 4" in tb.plain_text(inst.rendered["solutions"][1]["steps"][-2])
+    real = type(fam).render
+
+    def short(self, params):
+        r = real(self, params)
+        return {**r, "solutions": [{**s, "steps": s["steps"][:-1]} if s["path"] == "desmos" else s for s in r["solutions"]]}
+    monkeypatch.setattr(type(fam), "render", short)
+    assert any("desmos path never reaches the key on its own" in p for p in build(fam, 14).problems)
+
+
+def test_a_legacy_fingerprint_still_blocks_the_identical_question(clients, db):
+    """Seed 262 stored under the old fingerprint (with c2) and attempted: the identical seed-337 question must
+    not come back as fresh, because fingerprints are recomputed from the stored params."""
+    seed_skills(db)
+    uid = user_id(clients)
+    fam = get("linear_system_constant")
+    old = materialize(db, fam, 262)
+    content = json.loads(old.content)
+    content["template"]["fingerprint"] = repr(sorted((k, v) for k, v in content["template"]["params"].items()
+                                                     if not k.startswith("_") and k != "costume"))
+    old.content = json.dumps(content)
+    item_svc.record_attempt(db, user_id=uid, item=old, idempotency_key="t-legacy-0001", answer="1")
+    got = template_supply(db, uid, skill_id=fam.skill_id, difficulty=old.difficulty, n=40)
+    assert got and all(json.loads(i.content)["stem"] != content["stem"] for i in got)
+    assert all(i.source_ref != "linear_system_constant:337" for i in got)
+
+
+def test_quantity_tags_match_what_each_distractor_computes():
+    from peak.templates import REQUESTED_QUANTITY_TRAPS as Q
+
+    assert {"percent_from_base", "sum_product_swap", "requested_quantity", "radius_vs_diameter"} <= Q
+    traps = build("percent_change_chain", 8).rendered["distractor_traps"]  # reverse problem: final x m, not / m
+    assert "wrong_operation" in traps.values() and "percent_of_vs_change" not in traps.values()
+    assert "wrong_operation" not in Q and "wrong_base" not in Q

@@ -11,46 +11,78 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from ..db import now, uid
 from ..models import Attempt, Item
 from . import families_for
 from .base import Family
-from .materialize import build, store
+from .materialize import build, refresh, store
 
 MAX_NEW_SEEDS = 60  # per family per call: a family that keeps failing verification stops, it doesn't spin
 
 
-def _fingerprint(item: Item) -> str | None:
-    return json.loads(item.content or "{}").get("template", {}).get("fingerprint")
+def _fingerprint(fam: Family, item: Item) -> str | None:
+    """Recomputed from the stored params with the family's CURRENT rule, so a row stored under an older fingerprint
+    (linear_system_constant once included c2) still matches the identical question generated today."""
+    params = json.loads(item.content or "{}").get("template", {}).get("params")
+    return fam.fingerprint(params) if params is not None else None
+
+
+def _cursor_ref(fam: Family, difficulty: str) -> str:
+    return f"{fam.name}:cursor:{difficulty}"
+
+
+def _save_cursor(db, fam: Family, difficulty: str, seed: int, row: Item | None) -> None:
+    """The last seed examined for (family, difficulty), kept in one never-servable row (status "pulled", no skill)
+    so a search that ends in duplicates resumes after them next time. Joins the caller's transaction."""
+    if row is not None:
+        row.content = json.dumps({"cursor": seed})
+        return
+    values = {"id": uid(), "created": now(), "version": 1, "origin": "template", "source_ref": _cursor_ref(fam, difficulty),
+              "family_id": f"tpl:{fam.name}", "skill_id": None, "difficulty": difficulty, "format": fam.format,
+              "benchmark_locked": False, "status": "pulled", "rights": "original", "content": json.dumps({"cursor": seed}),
+              "key": "[]", "rationale": None, "source_document_id": None}
+    insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
+    db.execute(insert(Item).values(**values).on_conflict_do_nothing(index_elements=["origin", "source_ref"]))
 
 
 def _candidates(db, fam: Family, difficulty: str, attempted: set[str], skip: set[str]) -> Iterator[Item]:
     rows = db.scalars(select(Item).where(Item.origin == "template", Item.family_id == f"tpl:{fam.name}")).all()
     by_seed: dict[int, Item] = {}
+    cursor_row = next((it for it in rows if it.source_ref == _cursor_ref(fam, difficulty)), None)
     for it in rows:
         try:
             by_seed[int((it.source_ref or "").rsplit(":", 1)[1])] = it
         except (IndexError, ValueError):
-            continue
-    used = {_fingerprint(it) for it in rows if it.id in attempted}
-    present = {_fingerprint(it) for it in rows}
-    # 1. Already materialized and still unseen (an earlier plan made it but she never got to it).
+            continue  # the cursor row, or anything else that isn't a seed
+    used = {_fingerprint(fam, it) for it in rows if it.id in attempted}
+    present = {fp for it in by_seed.values() if (fp := _fingerprint(fam, it))}
+    # 1. Already materialized and still unseen (an earlier plan made it but she never got to it), brought up to date.
     for seed in sorted(by_seed):
         it = by_seed[seed]
         if (it.difficulty == difficulty and it.status == "verified" and not it.benchmark_locked
-                and it.id not in skip and _fingerprint(it) not in used):
-            yield it
-    # 2. New seeds of this difficulty. Seeds are examined in order and every one up to the last stored seed was
-    # already examined (stored, or rejected as a duplicate or a failed verification), so the bounded search resumes
-    # after it instead of re-spending its budget on the same duplicates every call.
+                and it.id not in skip and _fingerprint(fam, it) not in used):
+            it = refresh(db, it)
+            if it is not None and _fingerprint(fam, it) not in used:
+                yield it
+    # 2. New seeds of this difficulty, resuming after the last examined one: the larger of the last stored seed and
+    # the saved cursor, so a search that ended in duplicates doesn't re-spend its budget on them every call.
     examined = [s for s in by_seed if fam.difficulty_for(s) == difficulty]
-    tries = 0
-    for seed in fam.seeds_for(difficulty, max(examined) + 1 if examined else 0):
+    if cursor_row is not None:
+        examined.append(json.loads(cursor_row.content or "{}").get("cursor", -1))
+    start = max(examined) + 1 if examined else 0
+    tries, last = 0, None
+    for seed in fam.seeds_for(difficulty, start):
         if seed in by_seed:
             continue
         tries += 1
         if tries > MAX_NEW_SEEDS:
+            if last is not None:
+                _save_cursor(db, fam, difficulty, last, cursor_row)
             return
+        last = seed
         inst = build(fam, seed)
         if not inst.ok:
             continue  # never stored, never served
