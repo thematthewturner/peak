@@ -20,14 +20,16 @@ the data (SQLite in `~/Library/Application Support/Peak`). The hosted path in `d
   --n 200` checks 2,000 instances. They fill a cell only when no unseen official question is left, and a family never
   closes its own fix. Algebra and Desmos solution tabs with a "faster here" tag
 - **Study day**: every day-based rule uses her time zone (`APP_TIMEZONE`), so evening study is dated correctly
-- **Mac**: the Dock shows Peak's name and icon
+- **Mac app**: one-command install and update (`scripts/install-mac.sh`, `scripts/update-mac.sh`); Peak's own name and
+  icon (Python runs from inside the bundle); one Peak at a time; a backup before any database upgrade; rotating logs
+  in `~/Library/Logs/Peak`; native alerts when it can't open; `doctor` and `restore` commands
+- **Desmos**: College Board's own calculator in the panel (no key)
 
 ## v1 (built)
 - Today, guided sessions, practice with cold retry and two-tap diagnosis, Fixes ladder, FSRS rule cards,
   Progress with the clean Bluebook trend, the local launcher and `scripts/install-mac-app.sh`
 
 ## Next
-- Desmos API key and terms (PRD D4); until then the runner links out to the College Board Desmos
 - Run the key check on the real bank; parent digest; scratch-work photos (F11); generated R&W items (F15)
 - 15 more math families (P16); FSRS math cards that render a fresh template variant (F13)
 
