@@ -126,6 +126,10 @@ class CircleStandardForm(b.Family):
             + {"radius": f"That {r2} is r², not r, so the radius is {r_text}. And don't forget to {added}; skipping that is how you'd get {b.sgn(-F)}.",
                "diameter": f"That {r2} is r², so r = {r_text}, and the question wants the whole width: double it.",
                "center": f"The signs flip: x {'−' if h > 0 else '+'} {abs(h)} means the center's x is {b.sgn(h)}. Halve first, then flip."}[ask]))
+        answer = choices[letter]  # each path concludes with the answer it reached
+        algebra.append(b.t(f"So the {ask} is ") + answer + b.t("."))
+        desmos.append(b.t({"radius": "Half that width is the radius: ", "diameter": "That width is the diameter: ",
+                           "center": "Together the two midpoints give the center: "}[ask]) + answer + b.t("."))
         return {"stem": stem, "choices": choices, "format": "mc", "key": [letter], "distractor_traps": traps,
                 "solutions": b.solutions(algebra, desmos, "algebra"), "rationale": rationale, "difficulty": P["_level"]}
 

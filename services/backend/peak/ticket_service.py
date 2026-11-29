@@ -49,9 +49,9 @@ def propose(db, attempt: Attempt, item: Item, *, cold_retry_correct: bool | None
             requested_quantity_flag: bool = False) -> Diagnosis:
     skill = db.get(Skill, item.skill_id) if item.skill_id else None
     flags = json.loads(attempt.flags or "{}")
-    from .templates import trap_for  # a template item knows which wrong answer is the intermediate value
+    from .templates import REQUESTED_QUANTITY_TRAPS, trap_for  # a template knows which wrong answer is which
 
-    requested_quantity_flag = requested_quantity_flag or trap_for(item, attempt.answer) == "requested_quantity"
+    requested_quantity_flag = requested_quantity_flag or trap_for(item, attempt.answer) in REQUESTED_QUANTITY_TRAPS
     facts = AttemptFacts(
         correct=bool(attempt.correct), confidence=attempt.confidence,
         section=Section(skill.section) if skill else Section.MATH, domain=skill.domain if skill else "algebra",

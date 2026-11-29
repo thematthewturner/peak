@@ -1,4 +1,5 @@
 "use client";
+import SolutionTabs from "@/components/SolutionTabs";
 import type { Solved as SolvedItem } from "@/lib/types";
 
 /** Items imported before the sanitizer kept classes show a blank as `______</span><span>blank</span>`; hide that word visually. */
@@ -35,6 +36,7 @@ export default function Solved({ item, compact = false }: { item: SolvedItem; co
       {item.rationale && (
         <div className="card explain"><span className="kind">How it&apos;s solved</span><Html html={item.rationale} /></div>
       )}
+      {item.solutions && <SolutionTabs solutions={item.solutions} />}
     </div>
   );
 }

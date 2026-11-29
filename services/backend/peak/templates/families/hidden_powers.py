@@ -89,6 +89,8 @@ class HiddenPowers(b.Family):
                             f"Distribute to get {base}^({k}x + {k * c}). Also, √{base} is {base}^(1/2) in disguise (not {base}^2), "
                             f"and dividing by {base}^{n} subtracts {n}. Stack the powers: {k}x + {k * c} + 1/2 − {n} = "
                             f"{k}x {'+' if key_c > 0 else b.MINUS} {b.sgn(abs(key_c))}."))
+        algebra.append(b.t("So the expression is ") + choices[letter] + b.t("."))  # the answer each path reached
+        desmos.append(b.t("The only choice that matches line 2 is ") + choices[letter] + b.t("."))
         return {"stem": stem, "choices": choices, "format": "mc", "key": [letter], "distractor_traps": traps,
                 "solutions": b.solutions(algebra, desmos, "algebra"), "rationale": rationale, "difficulty": P["_level"]}
 

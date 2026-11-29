@@ -564,9 +564,14 @@ def study_item(item_id: str, body: StudyIn, user=Depends(authenticate), db=Depen
     if not db.scalar(select(Attempt.id).where(Attempt.user_id == user.id, Attempt.idempotency_key == body.idempotency_key)):
         db.add(Attempt(user_id=user.id, session_id=body.session_id, item_id=item.id, item_version=item.version,
                        first_exposure=not svc.has_attempt(db, user.id, item.id), answer=None, correct=None,
-                       flags=json.dumps({"worked_example": True, "aided": True}), idempotency_key=body.idempotency_key))
-        db.commit()
-    return {**svc.student_safe(item), "key": json.loads(item.key or "[]"), "rationale": item.rationale}
+                       flags=json.dumps({"worked_example": True, "aided": True}), idempotency_key=body.idempotency_key,
+                       params=json.dumps(svc.attempt_params(item))))
+    db.commit()  # also keeps a template instance the example picker just materialized
+    out = {**svc.student_safe(item), "key": json.loads(item.key or "[]"), "rationale": item.rationale}
+    solutions = json.loads(item.content or "{}").get("solutions")
+    if solutions:  # template items: both paths, shown with the solved example
+        out["solutions"] = solutions
+    return out
 
 
 @router.get("/stats")
@@ -603,6 +608,7 @@ def stats(user=Depends(authenticate), db=Depends(get_db)):
 class ExampleIn(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=80)
     session_id: str | None = None
+    item_id: str | None = None  # the question she's on: never the example
 
 
 @router.post("/skills/{skill_id}/example")
@@ -610,7 +616,14 @@ def skill_example(skill_id: str, body: ExampleIn, user=Depends(authenticate), db
     """'Show example' when stuck: a solved question of the same skill. The question she's on is then
     answered with help, so it's recorded as assisted and kept out of independent progress."""
     existing = db.scalar(select(Attempt).where(Attempt.user_id == user.id, Attempt.idempotency_key == body.idempotency_key))
-    item = db.get(Item, existing.item_id) if existing else session_plan.pick(db, user.id, skill_id=skill_id)
+    exclude = {body.item_id} if body.item_id else set()
+    s = db.get(Session, body.session_id) if body.session_id else None
+    if s and s.user_id == user.id:  # nor any other question still planned for this session
+        plan = json.loads(s.plan or "{}")
+        steps = plan.get("steps", []) if isinstance(plan, dict) else []
+        exclude |= {st["item_id"] for st in steps if isinstance(st, dict) and st.get("item_id")}
+    item = db.get(Item, existing.item_id) if existing else session_plan.pick(db, user.id, skill_id=skill_id,
+                                                                             exclude=exclude)
     if not item:
         raise HTTPException(404, "No example left for this skill")
     return study_item(item.id, StudyIn(idempotency_key=body.idempotency_key, session_id=body.session_id), user, db)

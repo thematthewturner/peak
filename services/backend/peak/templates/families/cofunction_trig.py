@@ -143,6 +143,12 @@ class CofunctionTrig(b.Family):
                                     f"{given_fn} of one acute angle is the {other[given_fn]} of the other. So {ask_fn}(B) = "
                                     f"{given_fn}(A) = {b.sgn(given_v)}. No sides, no drama. {b.sgn(opts[1][1])} is "
                                     f"{ask_fn}(A): right idea, wrong angle."))
+        answer = choices[letter]  # each path concludes with the answer it reached
+        if P["kind"] == "solve":
+            desmos.append(b.t("The zero where both angles are acute is k = ") + answer + b.t("."))
+        else:
+            algebra.append(b.t(f"So {'sin' if P['kind'] == 'cos_to_sin' else 'cos'}(B) = ") + answer + b.t("."))
+            desmos.append(b.t(f"The decimal is about {float(key):.4f}, which is ") + answer + b.t("."))
         return {"stem": stem, "choices": choices, "format": "mc", "key": [letter], "distractor_traps": traps,
                 "solutions": b.solutions(algebra, desmos, "algebra"), "rationale": rationale, "difficulty": P["_level"]}
 

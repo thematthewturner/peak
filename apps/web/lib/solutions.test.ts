@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { defaultPath, orderedSolutions, type Solution } from "./solutions.ts";
+import { defaultPath, orderedSolutions, tabKey, type Solution } from "./solutions.ts";
 
 const desmos: Solution = { path: "desmos", steps: ["Graph both sides."], faster: true };
 const algebra: Solution = { path: "algebra", steps: ["Square both sides.", "Plug back in."], faster: false };
@@ -19,4 +19,12 @@ test("missing, empty or unknown paths are dropped", () => {
   assert.equal(defaultPath([]), null);
   const odd = [{ path: "calculator", steps: ["x"], faster: true } as unknown as Solution, { ...algebra, steps: [] }];
   assert.deepEqual(orderedSolutions(odd), []);
+});
+
+test("Enter and Space stay on the tab; arrows move between tabs", () => {
+  assert.equal(tabKey("Enter"), "activate");
+  assert.equal(tabKey(" "), "activate");
+  assert.equal(tabKey("ArrowLeft"), "prev");
+  assert.equal(tabKey("ArrowRight"), "next");
+  assert.equal(tabKey("a"), null);
 });

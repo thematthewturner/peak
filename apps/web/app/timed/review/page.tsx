@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import QuestionCard from "@/components/QuestionCard";
 import Shell from "@/components/Shell";
+import SolutionTabs from "@/components/SolutionTabs";
 import { Html } from "@/components/Solved";
 import { Icon } from "@/components/timed/art";
 import { timedModulePath, timedRunHref } from "@/components/timed/useTimedSaver";
@@ -91,7 +92,7 @@ function LoadReview({ id, api, ready }: { id: string; api: Api; ready: boolean }
     const updated = fresh.review?.items.find(row => row.attempt_id === attemptId);
     if (!fresh.review || !updated?.revealed) throw new Error("The explanation isn’t available yet. Try again.");
     setModule({ ...fresh, review: fresh.review });
-    return { key: updated.key, rationale: updated.rationale };
+    return { key: updated.key, rationale: updated.rationale, solutions: updated.solutions };
   }
 
   function closeRetry(attemptId: string) {
@@ -211,8 +212,10 @@ function LoadReview({ id, api, ready }: { id: string; api: Api; ready: boolean }
                   </div>
                 ) : row.revealed ? (
                   <details className="timed-solution">
-                    <summary>Explanation</summary>
-                    {row.rationale ? <Html html={row.rationale} /> : <p className="hint timed-solution-empty">No explanation available.</p>}
+                    <summary>Answer and explanation</summary>
+                    {row.key?.length ? <p>Correct answer <b>{row.key.join(" or ")}</b></p> : null}
+                    {row.rationale ? <Html html={row.rationale} /> : !row.solutions && <p className="hint timed-solution-empty">No explanation available.</p>}
+                    {row.solutions && <SolutionTabs solutions={row.solutions} />}
                   </details>
                 ) : !row.correct && item ? (
                   <button className="btn secondary timed-retry-btn" type="button" onClick={() => setRetryId(row.attempt_id)}>Retry it cold</button>

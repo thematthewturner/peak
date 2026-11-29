@@ -17,12 +17,22 @@ def main(argv=None) -> int:
     a = sub.add_parser("audit", help="materialize n instances per family in a temp DB and verify every one")
     a.add_argument("--n", type=int, default=200)
     a.add_argument("--family", action="append", choices=sorted(REGISTRY))
+    sub.add_parser("refresh", help="bring stored template rows up to the current family code (after an upgrade)")
     s = sub.add_parser("show", help="render one instance as text (stem, choices, key, solutions)")
     s.add_argument("family", choices=sorted(REGISTRY))
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
+    if args.cmd == "refresh":
+        from ..db import SessionLocal
+        from .materialize import refresh_all
+
+        with SessionLocal() as db:
+            out = refresh_all(db)
+            db.commit()
+        print(json.dumps(out))
+        return 0
     if args.cmd == "audit":
         rows = audit(args.n, args.family)
         print(table(rows))

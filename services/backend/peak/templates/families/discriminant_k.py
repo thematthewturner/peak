@@ -134,6 +134,11 @@ class DiscriminantK(b.Family):
         rationale = b.p(b.t(f"Never touch b² − 4ac until one side is zero: that {b.sgn(d)} is pure sign-trap bait. "
                             f"Move it over first so c = k {'−' if d > 0 else '+'} {abs(d)}, not k. Then set "
                             f"b² − 4ac = 0 and solve: {why_end} Beats fighting a Desmos slider."))
+        if mode == "one":  # each path concludes with the answer it reached
+            desmos.append(b.t(f"The parabola just touches the line at k = {b.sgn(key)}; b² − 4ac = 0 pins it exactly."))
+        else:
+            desmos.append(b.t(f"It touches once at k = {b.sgn(bd)} and stops touching right after, so the least "
+                              f"integer is {b.sgn(key)}."))
         return {"stem": stem, "choices": None, "format": "numeric", "key": b.entry_forms(key),
                 "distractor_traps": self._traps(P), "solutions": b.solutions(algebra, desmos, "algebra"),
                 "rationale": rationale, "difficulty": P["_level"]}

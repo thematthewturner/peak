@@ -1,7 +1,6 @@
 "use client";
 import { useId, useState } from "react";
-import { Html } from "@/components/Solved";
-import { defaultPath, orderedSolutions, PATH_LABEL, type Solution, type SolutionPath } from "@/lib/solutions";
+import { defaultPath, orderedSolutions, PATH_LABEL, tabKey, type Solution, type SolutionPath } from "@/lib/solutions";
 
 /** Two ways to solve it (PRD F13): Algebra and Desmos tabs, opening on the one tagged "faster here".
  *  Shown only after the key is revealed; the steps are server-built, sanitizer-checked HTML. */
@@ -13,10 +12,14 @@ export default function SolutionTabs({ solutions }: { solutions: Solution[] }) {
   const current = list.find((s) => s.path === open) ?? list[0];
 
   function onKey(e: React.KeyboardEvent) {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    // Enter/Space activate the focused tab and stop here: the page's own Return handler (next question, save the
+    // fix) must not fire while she's choosing a method.
+    const action = tabKey(e.key);
+    if (action === "activate") { e.stopPropagation(); return; }
+    if (!action) return;
     e.preventDefault();
     const i = list.findIndex((s) => s.path === current.path);
-    const next = list[(i + (e.key === "ArrowRight" ? 1 : list.length - 1)) % list.length];
+    const next = list[(i + (action === "next" ? 1 : list.length - 1)) % list.length];
     setOpen(next.path);
     document.getElementById(`${id}-${next.path}`)?.focus();
   }
@@ -34,7 +37,8 @@ export default function SolutionTabs({ solutions }: { solutions: Solution[] }) {
         ))}
       </div>
       <ol className="card" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${current.path}`}>
-        {current.steps.map((step, i) => <li key={i}><Html html={step} /></li>)}
+        {/* Server-built steps, checked against the import sanitizer's allowlist before they're stored. */}
+        {current.steps.map((step, i) => <li key={i}><div className="html" dangerouslySetInnerHTML={{ __html: step }} /></li>)}
       </ol>
     </div>
   );
