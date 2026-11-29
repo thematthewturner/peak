@@ -11,8 +11,13 @@ page, which loads from desmos.com like it does on test day.
    ```bash
    mkdir -p ~/code && cd ~/code && git clone https://github.com/thematthewturner/peak.git
    ```
-3. Put the Question Bank export where the installer looks for it,
-   `~/Documents/projects/sat-questions/data/collegeboard_qbank.jsonl`, or pass its path with `--bank`.
+3. Copy the Question Bank export to her Mac. It is private and never goes in git, so send it by AirDrop (it lands in
+   Downloads), then put it where the installer looks for it:
+   ```bash
+   mkdir -p ~/Documents/projects/sat-questions/data
+   mv ~/Downloads/collegeboard_qbank.jsonl ~/Documents/projects/sat-questions/data/
+   ```
+   Anywhere else works too: pass its path with `--bank`.
 4. Run the installer:
    ```bash
    ~/code/peak/scripts/install-mac.sh
@@ -21,7 +26,25 @@ page, which loads from desmos.com like it does on test day.
    loads the question bank, creates `~/Applications/Peak.app`, runs a health check and opens Peak. It is safe to run
    again at any time: it never removes her data, and only adds questions when the bank is empty or you pass `--bank`.
 
-Drag Peak from the Dock's running apps into the Dock to keep it there. It shows Peak's own name and icon.
+Keep Peak in the Dock: right-click its icon > Options > Keep in Dock. It shows Peak's own name and icon.
+
+### Check it worked
+
+The health check at the end shows `ok` on every line; on a first install one `WARN latest backup` is expected (Peak
+makes a backup every time it opens). Then in Peak:
+
+- Today greets her with one recommended session
+- Timed > Start timed micro-set (Math), then ⇧D: College Board's Desmos opens in the panel
+- Cards show formulas as typeset math
+- ⌘K opens search
+
+### Hand it to Addison
+
+Peak opens straight into her account, with no password; her work saves as she goes and closing the window quits it.
+Today recommends a session and says why. Practice asks how sure she is (S, U, G) and has her retry a miss on her own
+before the answer shows. Timed is the stamina ladder (⇧D Desmos, R reference sheet, F flag, M question menu). Cards:
+Space flips, arrows mark knew it or missed it. Progress is where she logs Bluebook scores; only clean, single-sitting
+results count toward the trend.
 
 ## Update
 
@@ -56,6 +79,19 @@ uv run python -m peak.local version
 
 `restore` only runs while Peak is closed. It checks the backup's integrity first, copies the current database to
 `backups/before-restore-*.db` (never rotated away), then restores and upgrades it.
+
+## If something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| "Peak couldn't open" alert | Open Peak again. If it happens twice, run `update-mac.sh`, then `doctor`, and send the two log files. |
+| Installer stops with "Homebrew is needed first" | Install Homebrew, then run the installer again. |
+| `doctor`: "question bank 0 questions ready" | The bank wasn't found: `scripts/install-mac.sh --bank /path/to/collegeboard_qbank.jsonl`. |
+| The Dock says "python3" instead of Peak | Run the installer again; it rebuilds the app. |
+| "Quit Peak first" from a command | Peak is open: Peak menu > Quit Peak, then run the command again. |
+| Update says the folder has local edits | Someone changed files in `~/code/peak`; don't force it, ask for help. |
+| Desmos panel says it needs the internet | Reconnect; if the calculator never appeared, press Reload in the panel. |
+| Her data looks wrong, or you need yesterday's | Quit Peak, then `uv run python -m peak.local restore latest` (her current data is set aside first). |
 
 ## Desmos
 
