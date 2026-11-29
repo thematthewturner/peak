@@ -33,7 +33,7 @@ export default function SolutionTabs({ solutions }: { solutions: Solution[] }) {
           </button>
         ))}
       </div>
-      <ol id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${current.path}`}>
+      <ol className="card" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${current.path}`}>
         {current.steps.map((step, i) => <li key={i}><Html html={step} /></li>)}
       </ol>
     </div>

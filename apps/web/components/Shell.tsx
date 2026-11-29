@@ -18,12 +18,15 @@ const ICON: Record<string, React.ReactNode> = {
   timed: <><circle cx="10" cy="11" r="6.5" /><path d="M10 7.8V11l2.2 1.4M8.2 2.6h3.6" /></>,
 };
 
+type ReviewCounts = { fixes?: number; cards?: number };
+
 export default function Shell({ me, api, children, onKey, onStartToday }: {
-  me: Me | null; api: Api; children: React.ReactNode; onKey?: (e: KeyboardEvent) => void; onStartToday?: () => void;
+  me: Me | null; api: Api; children: React.ReactNode | ((counts: ReviewCounts) => React.ReactNode);
+  onKey?: (e: KeyboardEvent) => void; onStartToday?: () => void;
 }) {
   const path = (usePathname() || "/").replace(/\/$/, "");
   const router = useRouter();
-  const [counts, setCounts] = useState<{ fixes?: number; cards?: number }>({});
+  const [counts, setCounts] = useState<ReviewCounts>({});
   const [paletteOpen, setPaletteOpen] = useState(false);
   const previousFocus = useRef<HTMLElement | null>(null);
   const startingTimed = useRef(false);
@@ -138,7 +141,9 @@ export default function Shell({ me, api, children, onKey, onStartToday }: {
           {me?.role === "parent" && <button className="btn quiet" type="button" onClick={signOut}>Sign out</button>}
         </div>
       </aside>
-      <main className="main" id="main" tabIndex={-1} inert={showPalette}>{children}</main>
+      <main className="main" id="main" tabIndex={-1} inert={showPalette}>
+        {typeof children === "function" ? children(counts) : children}
+      </main>
       {showPalette && <CommandPalette close={() => setPaletteOpen(false)} navigate={href => router.push(href)}
         startToday={startToday} startTimed={startTimed} />}
     </div>

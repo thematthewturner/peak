@@ -23,7 +23,7 @@ export function ItemFigures({ figures, className }: { figures: string[]; classNa
 export default function Solved({ item, compact = false }: { item: SolvedItem; compact?: boolean }) {
   return (
     <div className={`solved ${compact ? "compact" : ""}`}>
-      {item.passage && <Html html={item.passage} className="passage solo" />}
+      {item.passage && <Html html={item.passage} className="passage" />}
       <Html html={item.stem} className="stem" />
       {item.format === "mc" && item.choices ? (
         <div className="choices">
@@ -33,7 +33,7 @@ export default function Solved({ item, compact = false }: { item: SolvedItem; co
         </div>
       ) : <p className="answer-line">Answer: <b>{item.key.join(" or ")}</b></p>}
       {item.rationale && (
-        <div className="explain"><span className="kind">How it&apos;s solved</span><Html html={item.rationale} /></div>
+        <div className="card explain"><span className="kind">How it&apos;s solved</span><Html html={item.rationale} /></div>
       )}
     </div>
   );
