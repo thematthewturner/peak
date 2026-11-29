@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import PaceRing from "@/components/PaceRing";
 import Solved, { Html, ItemFigures } from "@/components/Solved";
+import SolutionTabs from "@/components/SolutionTabs";
 import type { Api } from "@/lib/api";
 import { ASK, CATEGORY, paceSeconds, WHY, type Tip } from "@/lib/coach";
 import { validateEntry } from "@/lib/entry";
@@ -272,6 +273,7 @@ export default function QuestionCard({
           {!missed && conf !== "guess" && <div className="note good"><b>{assisted ? "Right, with help." : "Clean."}</b><span>{assisted ? "It counts as practice. The next one is on your own." : conf === "sure" ? "Right and sure. That one counts." : "Right. Next time, trust it a little more."}</span></div>}
           {missed && <div className={`note ${result.correct ? "good" : "retry"}`}><b>{result.correct ? "Got it on the second look." : `The answer is ${result.key?.join(" or ")}.`}</b></div>}
           {result.rationale && <div className="explain"><span className="kind">Why</span><Html html={result.rationale} /></div>}
+          {result.solutions && <SolutionTabs solutions={result.solutions} />}
 
           {missed && phase === "reveal" && diag && (
             <div className="name-it">

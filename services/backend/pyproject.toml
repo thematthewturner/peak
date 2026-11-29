@@ -31,6 +31,7 @@ include = ["peak*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["real_templates: let peak.timed use the real template supply"]
 
 [tool.ruff]
 line-length = 110

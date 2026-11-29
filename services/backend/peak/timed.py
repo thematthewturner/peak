@@ -97,10 +97,12 @@ def attempt_key(session_id: str, item_id: str) -> str:
 
 # ---- W3 hook ---------------------------------------------------------------------------------
 def template_supply(db, user_id: str, *, skill_id: str, difficulty: str, n: int, exclude: set[str]) -> list[Item]:
-    """W3 implements this. Return up to `n` persisted, verified template Items (origin="template") for this skill and
-    difficulty that this user hasn't attempted, none of them in `exclude`. The assembler calls it only when a blueprint
-    cell has no unseen official item left, and re-checks every item it gets (verified, unlocked, right domain)."""
-    return []
+    """Up to `n` persisted, verified template Items (origin="template") for this skill and difficulty that this user
+    hasn't attempted, none of them in `exclude` (PRD F12). The assembler calls it only when a blueprint cell has no
+    unseen official item left, and re-checks every item it gets (verified, unlocked, right domain)."""
+    from .templates.supply import template_supply as supply
+
+    return supply(db, user_id, skill_id=skill_id, difficulty=difficulty, n=n, exclude=exclude)
 
 
 # ---- assembly --------------------------------------------------------------------------------

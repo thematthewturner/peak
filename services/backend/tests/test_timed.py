@@ -2,6 +2,7 @@ import json
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import func, select
 
 from peak import timed
@@ -12,6 +13,14 @@ from peak.taxonomy import OFFICIAL_SKILLS, skill_id
 MATH = ["algebra", "advanced_math", "problem_solving_data_analysis", "geometry_trigonometry"]
 RW = ["craft_and_structure", "information_and_ideas", "standard_english_conventions", "expression_of_ideas"]
 CHOICES = {"A": "1", "B": "2", "C": "3", "D": "4"}
+
+
+@pytest.fixture(autouse=True)
+def official_items_only(request, monkeypatch):
+    """These tests pin the official-pool rules (fallbacks, seen-before, short sets) on a tiny bank, so the real
+    template supply is off unless a test asks for it with @pytest.mark.real_templates."""
+    if "real_templates" not in request.keywords:
+        monkeypatch.setattr(timed, "template_supply", lambda *a, **k: [])
 
 
 def bank(db, per_cell=3, domains=MATH + RW, difficulties=("easy", "medium", "hard"), **kw):
@@ -1124,3 +1133,19 @@ def test_guided_build_grades_an_expired_module_before_reading_due_tickets(client
     db.expire_all()
     assert db.get(Ticket, t.id).state == "REOPENED"
     assert not any(s.get("ticket_id") == t.id for s in plan["steps"])  # no proof for a ticket no longer due
+
+
+@pytest.mark.real_templates
+def test_real_templates_fill_short_weak_cells_with_verified_fresh_items(clients, db):
+    """W3 wired in: with no official Advanced Math left, those cells fill from verified template instances."""
+    bank(db, per_cell=1, domains=["algebra", "problem_solving_data_analysis", "geometry_trigonometry"])
+    seed_skills(db)
+    _, student = clients
+    m = start(student)
+    rows = [db.get(Item, it["id"]) for it in m["items"]]
+    tpl = [i for i in rows if i.origin == "template"]
+    assert tpl, "a short cell should be filled from templates"
+    assert all(i.status == "verified" and i.family_id.startswith("tpl:") for i in tpl)
+    assert {i.skill_id.split(".")[0] for i in tpl} == {"advanced_math"}
+    assert '"key"' not in json.dumps(m["items"])  # student-safe: no keys before submit
+    assert len({i.id for i in rows}) == len(rows)

@@ -1,3 +1,5 @@
+import type { Solution } from "@/lib/solutions";
+
 export type Me = { id: string; username: string; role: "student" | "parent"; csrf: string; demo: boolean };
 export type Block = { kind: string; minutes: number; count: number; reason: string };
 export type TodayPlan = {
@@ -99,6 +101,7 @@ export type AttemptResult = {
   needs_cold_retry?: boolean;
   key?: string[];
   rationale?: string | null;
+  solutions?: Solution[] | null; // template items: Algebra and Desmos paths, revealed with the key
 };
 export type Diagnosis = {
   kind: string;
