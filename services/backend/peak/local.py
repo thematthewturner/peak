@@ -128,6 +128,37 @@ def serve(port: int):
     raise RuntimeError("Peak's local engine did not start")
 
 
+def _brand_mac_app() -> None:
+    """Set the native app's name and icon before pywebview starts Cocoa."""
+    if sys.platform != "darwin":
+        return
+    try:
+        import AppKit
+    except Exception:
+        return
+
+    try:
+        AppKit.NSProcessInfo.processInfo().setProcessName_("Peak")
+    except Exception:
+        pass
+    try:
+        AppKit.NSBundle.mainBundle().infoDictionary().setObject_forKey_("Peak", "CFBundleName")
+    except Exception:
+        pass
+    try:
+        icon = REPO / "apps" / "web" / "public" / "icons" / "icon-512.png"
+        if bundle := os.getenv("PEAK_APP_BUNDLE"):
+            installed_icon = Path(bundle) / "Contents" / "Resources" / "Peak.icns"
+            if installed_icon.is_file():
+                icon = installed_icon
+        if icon.is_file():
+            image = AppKit.NSImage.alloc().initWithContentsOfFile_(str(icon))
+            if image is not None:
+                AppKit.NSApplication.sharedApplication().setApplicationIconImage_(image)
+    except Exception:
+        pass
+
+
 def open_window(url: str, *, window: bool) -> None:
     if window:
         try:
@@ -136,6 +167,7 @@ def open_window(url: str, *, window: bool) -> None:
             webview = None
         if webview is not None:
             webview.create_window("Peak", url, width=1240, height=820, min_size=(960, 640))
+            _brand_mac_app()
             webview.start()
             return
     import webbrowser

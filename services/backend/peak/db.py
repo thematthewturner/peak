@@ -3,7 +3,8 @@
 Domain tables (items, attempts, tickets, ...) live in models.py. Migrations are additive only.
 """
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     Boolean,
@@ -19,11 +20,32 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
-from .config import DATABASE_URL
+from .config import APP_TIMEZONE, DATABASE_URL
 
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def study_day(when: str | datetime | None = None) -> date:
+    """The calendar day a moment belongs to in Addison's time zone (APP_TIMEZONE).
+
+    Timestamps are stored in UTC, so an 8 pm Eastern attempt is already "tomorrow" in UTC. Every rule that compares
+    days (same-day repairs, next-day retries, 7-day transfer checks, week counts) must use this, never the UTC date or
+    the host's local date. A bare date string ("2026-11-28") is already a study day and is returned as-is.
+    """
+    if when is None:
+        moment = datetime.now(timezone.utc)
+    elif isinstance(when, datetime):
+        moment = when
+    else:
+        text = when.replace("Z", "+00:00")
+        if len(text) == 10:
+            return date.fromisoformat(text)
+        moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo(APP_TIMEZONE)).date()
 
 
 def uid():

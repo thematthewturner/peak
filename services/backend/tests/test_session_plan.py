@@ -1,9 +1,10 @@
 import json
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sqlalchemy import select
 
 from peak import session_plan
+from peak.db import study_day
 from peak.models import Attempt, Card, Item, Ticket
 from peak.seed import seed_skills
 from peak.taxonomy import OFFICIAL_SKILLS, skill_id
@@ -44,7 +45,9 @@ def test_first_session_is_math_with_worked_examples_then_a_mixed_set(clients, db
     assert len(mixed) >= 8
     assert len({s["item_id"] for s in plan["steps"] if "item_id" in s}) == sum(1 for s in plan["steps"] if "item_id" in s)
     doms = [s["domain"] for s in mixed]
-    assert all(a != b for a, b in zip(doms, doms[1:])), doms  # interleaved: no domain twice in a row
+    # Interleaved: no domain twice in a row whenever that is possible (no domain holds more than half the set).
+    if max(doms.count(d) for d in set(doms)) <= (len(doms) + 1) // 2:
+        assert all(a != b for a, b in zip(doms, doms[1:])), doms
     assert all(s["domain"] in MATH for s in mixed)  # mixed within one section
     assert {b["key"] for b in plan["blocks"]} >= {"learn", "mixed"} and all(b["why"] for b in plan["blocks"])
 
@@ -52,12 +55,12 @@ def test_first_session_is_math_with_worked_examples_then_a_mixed_set(clients, db
 def test_no_worked_examples_once_the_skill_is_familiar(clients, db):
     bank(db)
     uid = user_id(clients)
-    plan0 = session_plan.build(db, uid, 45, date.today(), seed=1)
+    plan0 = session_plan.build(db, uid, 45, study_day(), seed=1)
     focus = plan0["focus_skill"]
     for item in db.scalars(select(Item).where(Item.skill_id == focus)).all()[:3]:
         db.add(Attempt(user_id=uid, item_id=item.id, answer="A", correct=False, idempotency_key=f"k-{item.id}"))
     db.commit()
-    plan = session_plan.build(db, uid, 45, date.today(), seed=1)
+    plan = session_plan.build(db, uid, 45, study_day(), seed=1)
     if plan["focus_skill"] == focus:
         assert not any(s["kind"] == "worked" and s["skill_id"] == focus for s in plan["steps"])
 
@@ -68,7 +71,7 @@ def make_ticket(db, uid, state, due):
     db.add(a)
     db.flush()
     t = Ticket(user_id=uid, skill_id=item.skill_id, origin_attempt_id=a.id, cause="execution", micro_skill="sign_slips",
-               state=state, repaired_at=(date.today() - timedelta(days=8)).isoformat(), next_due=due.isoformat(),
+               state=state, repaired_at=(study_day() - timedelta(days=8)).isoformat(), next_due=due.isoformat(),
                rule="Plug it back in")
     db.add(t)
     db.commit()
@@ -78,8 +81,8 @@ def make_ticket(db, uid, state, due):
 def test_due_retry_comes_first_as_reattempt_plus_fresh_proof(clients, db):
     bank(db)
     uid = user_id(clients)
-    t, origin = make_ticket(db, uid, "RETRY_DUE", date.today())
-    plan = session_plan.build(db, uid, 45, date.today(), seed=2)
+    t, origin = make_ticket(db, uid, "RETRY_DUE", study_day())
+    plan = session_plan.build(db, uid, 45, study_day(), seed=2)
     first, second = plan["steps"][0], plan["steps"][1]
     assert first["kind"] == "reattempt" and first["item_id"] == origin.id and first["ticket_id"] == t.id
     assert second["kind"] == "question" and second["ticket_id"] == t.id and second["item_id"] != origin.id
@@ -91,8 +94,8 @@ def test_due_retry_comes_first_as_reattempt_plus_fresh_proof(clients, db):
 def test_one_week_proof_hides_unlabeled_in_the_mixed_set(clients, db):
     bank(db)
     uid = user_id(clients)
-    t, _ = make_ticket(db, uid, "TRANSFER_DUE", date.today())
-    plan = session_plan.build(db, uid, 45, date.today(), seed=3)
+    t, _ = make_ticket(db, uid, "TRANSFER_DUE", study_day())
+    plan = session_plan.build(db, uid, 45, study_day(), seed=3)
     proofs = [s for s in plan["steps"] if s.get("ticket_id") == t.id]
     assert len(proofs) == 1 and proofs[0]["block"] == "mixed" and proofs[0]["flags"] == {"mixed_unlabeled": True}
 
@@ -176,8 +179,8 @@ def test_preview_describes_today_without_saving(clients, db):
 def test_focus_reason_names_the_last_pattern(clients, db):
     bank(db)
     uid = user_id(clients)
-    t, origin = make_ticket(db, uid, "OPEN", date.today() + timedelta(days=5))
-    plan = session_plan.build(db, uid, 45, date.today(), only_skill=origin.skill_id)
+    t, origin = make_ticket(db, uid, "OPEN", study_day() + timedelta(days=5))
+    plan = session_plan.build(db, uid, 45, study_day(), only_skill=origin.skill_id)
     assert plan["focus_reason"] == "Last time, sign slips when factoring tripped you up. Try it again in new problems."
 
 

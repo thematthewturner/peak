@@ -6,7 +6,7 @@ from sqlalchemy import select
 from . import items as svc
 from . import timed as timed_svc
 from .auth import authenticate
-from .db import get_db
+from .db import get_db, study_day
 from .models import Attempt, Item, Session
 
 router = APIRouter(prefix="/api")
@@ -22,7 +22,8 @@ def _item(db, item_id):
 @router.get("/items/next")
 def next_item(skill_id: str | None = None, difficulty: str | None = None, allow_seen: bool = False,
               user=Depends(authenticate), db=Depends(get_db)):
-    item = svc.next_item(db, user.id, skill_id=skill_id, difficulty=difficulty)
+    reserved = timed_svc.reserved_item_ids(db, user.id)  # never hand out a question from her running module
+    item = svc.next_item(db, user.id, skill_id=skill_id, difficulty=difficulty, exclude=reserved)
     if item:
         return {**svc.student_safe(item), "seen_before": False}
     if allow_seen:
@@ -33,6 +34,8 @@ def next_item(skill_id: str | None = None, difficulty: str | None = None, allow_
         q = select(Item).join(last, last.c.item_id == Item.id).where(Item.status == "verified", Item.benchmark_locked.is_(False))
         if skill_id:
             q = q.where(Item.skill_id == skill_id)
+        if reserved:
+            q = q.where(Item.id.not_in(list(reserved)))
         old = db.scalars(q.order_by(last.c.at).limit(1)).first()
         if old:
             return {**svc.student_safe(old), "seen_before": True}
@@ -67,6 +70,8 @@ def create_attempt(body: AttemptIn, user=Depends(authenticate), db=Depends(get_d
         session = db.get(Session, body.session_id)
         if not session or session.user_id != user.id:
             raise HTTPException(404, "Session not found")
+        if timed_svc.is_module(session):  # nothing in a timed session counts as a cold retry: say so, don't ignore it
+            raise HTTPException(409, "Timed modules record through /api/timed; send a cold retry without session_id")
     try:
         attempt, created = svc.record_attempt(
             db, user_id=user.id, item=item, idempotency_key=body.idempotency_key, answer=body.answer,
@@ -74,11 +79,12 @@ def create_attempt(body: AttemptIn, user=Depends(authenticate), db=Depends(get_d
         )
     except svc.AttemptError as error:
         raise HTTPException(error.status, str(error)) from None
-    timed = bool(session and session.mode == "timed" and session.ended is None)  # after a module: normal reveal rules
     if created:
         from . import ticket_service  # evidence for any awaiting ticket on this skill
         ticket_service.apply_attempt(db, attempt, item)
-    return {"created": created, **svc.review(db, attempt, item, timed=timed)}
+    # One reveal decision (timed.review_attempt): also covers a replayed key for an older attempt on an item whose
+    # timed miss still awaits its cold retry.
+    return {"created": created, **timed_svc.review_attempt(db, attempt, item, session)}
 
 
 @router.get("/attempts/{attempt_id}/review")
@@ -92,12 +98,17 @@ def attempt_review(attempt_id: str, user=Depends(authenticate), db=Depends(get_d
 
 @router.get("/attempts")
 def list_attempts(user=Depends(authenticate), db=Depends(get_db), limit: int = 50):
+    running = timed_svc.active_item_ids(db, user.id)  # settles an expired module first, so the page includes it
     rows = db.scalars(
         select(Attempt).where(Attempt.user_id == user.id).order_by(Attempt.created.desc()).limit(min(limit, 200))
     ).all()
+    # In her running module, or a timed miss awaiting its cold retry: the grade stays hidden, but the attempt stays in
+    # any accuracy denominator as not (yet) right. Every attempt on such an item looks the same, so none gives it away.
+    closed = running | timed_svc.pending_retry_item_ids(db, user.id, {a.item_id for a in rows})
     return [
-        {"id": a.id, "item_id": a.item_id, "correct": a.correct, "confidence": a.confidence,
-         "elapsed_ms": a.elapsed_ms, "created": a.created}
+        {"id": a.id, "item_id": a.item_id, "correct": False if a.item_id in closed else a.correct,
+         "confidence": a.confidence, "elapsed_ms": a.elapsed_ms, "created": a.created,
+         **({"hidden": True} if a.item_id in closed else {})}
         for a in rows
     ]
 
@@ -120,6 +131,8 @@ def diagnose_attempt(attempt_id: str, body: DiagnoseIn, user=Depends(authenticat
     attempt = db.get(Attempt, attempt_id)
     if not attempt or attempt.user_id != user.id:
         raise HTTPException(404, "Attempt not found")
+    if timed_svc.grade_hidden(db, attempt):  # a diagnosis would tell a hidden right answer from a wrong one
+        raise HTTPException(409, "That result stays hidden until the cold retry.")
     d = tsvc.propose(db, attempt, db.get(Item, attempt.item_id), cold_retry_correct=body.cold_retry_correct,
                      requested_quantity_flag=body.requested_quantity_flag)
     db.commit()
@@ -182,14 +195,13 @@ def repair_start(ticket_id: str, body: RepairIn, user=Depends(authenticate), db=
 def repair_complete(ticket_id: str, user=Depends(authenticate), db=Depends(get_db)):
     t = _own_ticket(db, user, ticket_id)
     try:
-        return _ticket(tsvc.complete_repair(db, t, date.today()))
+        return _ticket(tsvc.complete_repair(db, t, study_day()))
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
 
 
 # ---- sessions, today, cards, benchmarks, school tests ---------------------------------------
 import json  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
 
 from sqlalchemy import func  # noqa: E402
 
@@ -200,7 +212,7 @@ from .models import Benchmark, Card, CardReview, Event, Plan, SchoolTest, Skill 
 
 
 def _today() -> date:
-    return datetime.now(timezone.utc).date()
+    return study_day()
 
 
 class SessionIn(BaseModel):
@@ -526,6 +538,8 @@ def get_guided(session_id: str, user=Depends(authenticate), db=Depends(get_db)):
 @router.get("/sessions/{session_id}/summary")
 def guided_summary(session_id: str, user=Depends(authenticate), db=Depends(get_db)):
     s = _own_session(db, user, session_id)
+    if timed_svc.is_module(s):  # a module's summary is its review, which masks what must stay hidden
+        raise HTTPException(404, "Session not found")
     return session_plan.summary(db, user.id, s.id)
 
 

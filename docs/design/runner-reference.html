@@ -1,0 +1,1183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Peak · Math Module 1</title>
+<style>
+/* ==========================================================================
+   Peak v2 · Timed Module Runner
+   1 Tokens · 2 Base · 3 Shell · 4 Top bar · 5 Timer · 6 Question
+   7 Choices + eliminator · 8 Pacing nudge · 9 Bottom bar · 10 Desmos
+   11 Popovers (question menu, keyboard) · 12 Reference sheet
+   13 Responsive · 14 Motion + forced colors
+   ========================================================================== */
+
+/* 1 · Tokens -------------------------------------------------------------- */
+/* ref/tokens.css, unchanged. v2 additions sit at the end of each block.     */
+:root {
+  --paper: #F4F6F9; --surface: #FFFFFF; --sunken: #ECEFF4; --ink: #131925; --muted: #586274; --line: #DCE1E9;
+  --glacier: #2B69D6; --glacier-soft: #E5EDFB; --on-glacier: #FFFFFF; --alpenglow: #DC6E42; --alpen-soft: #FBEBE3;
+  --ok: #1B855A; --ok-soft: #E1F3EA; --miss: #A8701B; --miss-soft: #FAF0DC; --contour: #C5CEDB;
+  --sidebar: rgba(234, 238, 245, .92); --window: #FBFCFD; --chip: #EEF1F6;
+  --shadow: 0 1px 2px rgba(19, 25, 37, .06), 0 18px 50px rgba(19, 25, 37, .12);
+  --app: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  --serif: Charter, "Iowan Old Style", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* v2 additions */
+  --glacier-ink: #1F55B8;      /* Glacier text on glacier-soft: 5.8:1 */
+  --alpen-ink: #A3451E;        /* Alpenglow text on alpen-soft: 5.3:1 */
+  --seg-empty: #CBD3DF;
+  --grid-major: #E3E7EE; --grid-minor: #F0F2F6;
+  --pop-shadow: 0 1px 2px rgba(19, 25, 37, .06), 0 12px 32px rgba(19, 25, 37, .14);
+  --sheet-shadow: -24px 0 48px -24px rgba(19, 25, 37, .22);
+  --r-xs: 6px; --r-sm: 8px; --r: 12px; --r-lg: 14px;
+  --topbar-h: 60px; --bottombar-h: 64px; --ref-w: 392px;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0C1016; --surface: #151A23; --sunken: #1B212D; --ink: #E6EBF3; --muted: #98A3B6; --line: #283041;
+    --glacier: #6E9EF3; --glacier-soft: #1A2947; --on-glacier: #0C1016; --alpenglow: #F08F65; --alpen-soft: #3A2418;
+    --ok: #4CC191; --ok-soft: #132E27; --miss: #E1A94C; --miss-soft: #33291A; --contour: #253042;
+    --sidebar: rgba(23, 28, 39, .94); --window: #11161E; --chip: #1F2633;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 18px 50px rgba(0, 0, 0, .45);
+    color-scheme: dark;
+
+    --glacier-ink: #8FB4F7; --alpen-ink: #F4A07A;
+    --seg-empty: #2E384A;
+    --grid-major: #222A38; --grid-minor: #1A202B;
+    --pop-shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 14px 36px rgba(0, 0, 0, .55);
+    --sheet-shadow: -24px 0 48px -24px rgba(0, 0, 0, .8);
+  }
+}
+
+/* 2 · Base ---------------------------------------------------------------- */
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; overflow: hidden; background: var(--window); color: var(--ink); font: 14px/1.5 var(--app); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p { margin: 0; }
+button, input, select { font: inherit; color: inherit; }
+button { margin: 0; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+a { color: var(--glacier); }
+:focus-visible { outline: 2px solid var(--glacier); outline-offset: 2px; }
+kbd { font: 500 11.5px/1 var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 2px 5px; background: var(--surface); }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.i { display: inline-flex; flex: none; }
+.ico { display: block; width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* Small keycaps inside buttons */
+.k { font-size: 10.5px; padding: 2px 4px; color: var(--muted); }
+
+/* 3 · Shell --------------------------------------------------------------- */
+.app { position: relative; height: 100vh; min-height: 560px; display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--bottombar-h); overflow: hidden; }
+.stage { position: relative; display: flex; min-height: 0; overflow: hidden; }
+.contour { position: absolute; right: 0; bottom: 0; width: 640px; height: 460px; fill: none; stroke: var(--contour); stroke-width: 1; opacity: .5; pointer-events: none; }
+.app.is-resizing, .app.is-resizing * { cursor: col-resize !important; user-select: none; }
+
+/* 4 · Top bar ------------------------------------------------------------- */
+.topbar { position: relative; z-index: 5; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 16px; padding: 0 14px 0 20px; background: var(--window); border-bottom: 1px solid var(--line); }
+.lead { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.mark { color: var(--glacier); }
+.mark .ico { width: 24px; height: 24px; stroke-width: 1.7; }
+.titles { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; line-height: 1.25; }
+.titles__module { font-size: 14px; font-weight: 650; letter-spacing: -.005em; white-space: nowrap; }
+.qtrigger { display: inline-flex; align-items: center; gap: 4px; margin: 1px 0 0 -6px; padding: 2px 6px; border-radius: var(--r-xs); color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.qtrigger:hover, .qtrigger[aria-expanded="true"] { background: var(--chip); color: var(--ink); }
+.qtrigger .ico { width: 14px; height: 14px; transition: transform .16s var(--ease); }
+.qtrigger[aria-expanded="true"] .ico { transform: rotate(180deg); }
+.qtrigger .k { margin-left: 4px; }
+.tools { justify-self: end; display: flex; gap: 4px; }
+.tool { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 8px 0 9px; border-radius: var(--r-sm); font-size: 13px; font-weight: 500; color: var(--ink); transition: background-color .12s, color .12s; }
+.tool:hover { background: var(--chip); }
+.tool[aria-pressed="true"], .tool[aria-expanded="true"] { background: var(--glacier-soft); color: var(--glacier-ink); }
+
+/* 5 · Timer --------------------------------------------------------------- */
+.timer { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 4px 0 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); white-space: nowrap; transition: background-color .5s, border-color .5s; }
+.timer__clock { color: var(--muted); }
+.timer__clock .ico { width: 16px; height: 16px; }
+.timer__readout { display: flex; align-items: center; justify-content: center; min-width: 3.4em; }
+.timer__digits { font-size: 18px; font-weight: 650; line-height: 1; letter-spacing: .01em; font-variant-numeric: tabular-nums; }
+.timer__hidden { font-size: 13px; color: var(--muted); }
+.timer__btn { height: 30px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.timer__btn:hover { background: var(--chip); color: var(--ink); }
+.timer__msg { display: flex; align-items: center; gap: .35em; margin-left: 4px; padding-left: 12px; border-left: 1px solid color-mix(in srgb, var(--alpenglow) 32%, transparent); font-size: 13px; color: var(--ink); animation: rise .4s var(--ease); }
+.timer__msg strong { font-weight: 600; color: var(--alpen-ink); }
+/* 5:00 and under: a warm tint, never red, never flashing */
+.timer[data-low] { background: var(--alpen-soft); border-color: color-mix(in srgb, var(--alpenglow) 30%, transparent); }
+.timer[data-low] .timer__digits, .timer[data-low] .timer__clock { color: var(--alpen-ink); }
+.timer[data-low] .timer__btn { color: var(--alpen-ink); }
+.timer[data-low] .timer__btn:hover { background: color-mix(in srgb, var(--alpenglow) 14%, transparent); }
+
+/* 6 · Question ------------------------------------------------------------ */
+.question { position: relative; z-index: 1; flex: 1 1 auto; min-width: 0; overflow: auto; container-type: inline-size; scrollbar-gutter: stable; }
+.question:focus { outline: none; }
+.question__frame { transition: padding-right .22s var(--ease); }
+/* Wide enough? The reference sheet slides in beside the question instead of over it. */
+@container (min-width: 820px) { .app[data-ref-open] .question__frame { padding-right: var(--ref-w); } }
+.question__inner { max-width: 700px; margin: 0 auto; padding: 28px 40px 56px; }
+.qbar { display: flex; align-items: center; gap: 10px; margin-bottom: 28px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.qnum { display: grid; place-items: center; min-width: 34px; height: 34px; padding: 0 8px; border-radius: var(--r-sm); background: var(--ink); color: var(--window); font-size: 15px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+.qbar__spacer { flex: 1; }
+.pill-btn { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); font-size: 13px; font-weight: 500; color: var(--ink); transition: background-color .12s, border-color .12s, color .12s; }
+.pill-btn:hover { border-color: var(--contour); }
+.pill-btn .ico { width: 16px; height: 16px; }
+.flag[aria-pressed="true"] { background: var(--alpen-soft); border-color: transparent; color: var(--alpen-ink); }
+.flag[aria-pressed="true"] .ico .fill { fill: currentColor; }
+.elim[aria-pressed="true"] { background: var(--glacier-soft); border-color: transparent; color: var(--glacier-ink); }
+.abc { position: relative; padding: 0 1px; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; line-height: 1; }
+.abc::after { content: ""; position: absolute; left: -2px; right: -2px; top: 50%; border-top: 1.5px solid currentColor; transform: rotate(-14deg); }
+.stem { margin-bottom: 26px; }
+.stem__text { max-width: 60ch; font: 400 20px/1.6 var(--serif); text-wrap: pretty; }
+.stem__text i, .ref__formula i { font-style: italic; padding-right: .04em; }
+.stem__text sup, .ref__formula sup { font-size: .66em; line-height: 0; }
+.math { white-space: nowrap; }
+.stem__note { margin-bottom: 14px; font-size: 13px; color: var(--muted); }
+.skel { display: block; height: 12px; margin: 10px 0; border-radius: 6px; background: var(--sunken); }
+.skel--a { width: 92%; } .skel--b { width: 76%; } .skel--c { width: 44%; } .skel--choice { width: 64px; margin: 0; }
+
+/* 7 · Choices + eliminator ------------------------------------------------ */
+.choices { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.choice-row { display: flex; align-items: stretch; gap: 10px; }
+.choice { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 16px; min-height: 60px; padding: 12px 18px 12px 14px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); cursor: pointer; transition: border-color .12s, box-shadow .12s, background-color .12s; }
+.choice:hover { border-color: var(--contour); }
+.choice:has(input:focus-visible) { outline: 2px solid var(--glacier); outline-offset: 2px; }
+.choice__letter { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border: 1.5px solid var(--contour); border-radius: 50%; font-size: 13px; font-weight: 600; line-height: 1; color: var(--muted); transition: background-color .12s, border-color .12s, color .12s; }
+.choice input:focus-visible ~ .choice__letter { outline: 2px solid var(--glacier); outline-offset: 2px; } /* fallback without :has */
+.choice__text { font: 400 20px/1.35 var(--serif); font-variant-numeric: lining-nums; }
+.choice[data-selected] { border-color: var(--glacier); box-shadow: inset 0 0 0 1px var(--glacier); background: color-mix(in srgb, var(--glacier-soft) 55%, var(--surface)); }
+.choice[data-selected] .choice__letter { background: var(--glacier); border-color: var(--glacier); color: var(--on-glacier); }
+.choice[data-struck] { border-style: dashed; background: transparent; }
+.choice[data-struck] .choice__letter, .choice[data-struck] .choice__text { opacity: .42; }
+.choice[data-struck]::after { content: ""; position: absolute; left: 10px; right: 10px; top: 50%; border-top: 2px solid var(--muted); opacity: .75; pointer-events: none; }
+.strike { display: grid; place-items: center; flex: none; width: 64px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); color: var(--muted); font-size: 12.5px; font-weight: 600; animation: fade .16s var(--ease); transition: background-color .12s, border-color .12s, color .12s; }
+.strike:hover { border-color: var(--contour); color: var(--ink); }
+.strike__glyph { position: relative; display: grid; place-items: center; width: 24px; height: 24px; border: 1.5px solid currentColor; border-radius: 50%; font-size: 11.5px; line-height: 1; }
+.strike__glyph::after { content: ""; position: absolute; left: -5px; right: -5px; top: 50%; border-top: 1.5px solid currentColor; }
+.strike__undo { display: none; }
+.strike[data-struck] { border-color: transparent; background: var(--glacier-soft); color: var(--glacier-ink); }
+.strike[data-struck] .strike__glyph { display: none; }
+.strike[data-struck] .strike__undo { display: inline; }
+
+/* 8 · Pacing nudge (same card language as v1's Strategy card) ------------- */
+.nudge { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 20px; margin-top: 20px; padding: 14px 14px 14px 18px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); animation: rise .45s var(--ease); }
+.eyebrow { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; line-height: 1.3; color: var(--alpen-ink); }
+.eyebrow::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--alpenglow); box-shadow: 0 0 0 3px var(--alpen-soft); }
+.nudge__text { grid-column: 1; font-size: 13.5px; color: var(--ink); text-wrap: pretty; }
+.nudge__text strong { font-weight: 600; }
+.nudge__actions { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; gap: 4px; }
+
+/* 9 · Bottom bar + buttons ------------------------------------------------ */
+.bottombar { position: relative; z-index: 5; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 16px; padding: 0 16px; border-top: 1px solid var(--line); background: var(--window); }
+.bottombar__lead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.nav { justify-self: end; display: flex; gap: 8px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 16px; border: 1px solid transparent; border-radius: 10px; font-size: 14px; font-weight: 600; white-space: nowrap; transition: background-color .12s, border-color .12s, color .12s, opacity .12s; }
+.btn .ico { width: 16px; height: 16px; }
+.btn--primary { padding: 0 14px 0 20px; background: var(--glacier); color: var(--on-glacier); }
+.btn--primary:hover { background: color-mix(in srgb, var(--glacier) 88%, var(--ink)); }
+.btn--secondary { padding: 0 18px 0 14px; border-color: var(--line); background: var(--surface); color: var(--ink); }
+.btn--secondary:hover { border-color: var(--contour); }
+.btn--ghost { padding: 0 8px 0 10px; color: var(--muted); font-weight: 500; }
+.btn--ghost:hover, .btn--ghost[aria-expanded="true"] { background: var(--chip); color: var(--ink); }
+.btn--text { padding: 0 10px; color: var(--glacier-ink); }
+.btn--text:hover { background: var(--glacier-soft); }
+.btn--sm { height: 32px; border-radius: var(--r-sm); font-size: 13px; }
+.btn--sm.btn--secondary { padding: 0 12px; }
+.btn[aria-disabled="true"] { opacity: .4; cursor: default; pointer-events: none; }
+.preview { display: inline-flex; align-items: center; gap: 2px; padding: 3px 3px 3px 10px; border: 1px dashed var(--contour); border-radius: 10px; }
+.preview__label { margin-right: 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 5px 0 9px; border-radius: 7px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.chip:hover { background: var(--chip); }
+.chip[aria-pressed="true"] { background: var(--glacier-soft); color: var(--glacier-ink); }
+.progress { display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 8px 12px; border-radius: 10px; }
+.progress:hover, .progress[aria-expanded="true"] { background: var(--chip); }
+.progress__track { display: flex; align-items: center; gap: 3px; height: 10px; }
+.seg { width: 9px; height: 4px; border-radius: 2px; background: var(--seg-empty); transition: background-color .2s, height .2s; }
+.seg[data-answered] { background: var(--glacier); }
+.seg[data-flagged] { background: var(--alpenglow); }
+.seg[data-current] { height: 10px; background: var(--ink); }
+.progress__caption { font-size: 11.5px; line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* 10 · Desmos panel ------------------------------------------------------- */
+.desmos { position: relative; z-index: 2; flex: 0 0 var(--desmos-w, 400px); min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--surface); animation: fade .18s var(--ease); }
+.desmos__head { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 6px 0 14px; border-bottom: 1px solid var(--line); }
+.desmos__head .i { color: var(--glacier); }
+.desmos__title { flex: 1; min-width: 0; overflow: hidden; font-size: 13px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.desmos__embed { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.desmos__expr { display: flex; align-items: center; height: 44px; border-bottom: 1px solid var(--line); }
+.desmos__idx { display: grid; place-items: center; width: 34px; height: 100%; background: var(--sunken); color: var(--muted); font-size: 11px; }
+.desmos__expr--active .desmos__idx { background: var(--glacier); color: var(--on-glacier); }
+.desmos__caret { width: 1.5px; height: 18px; margin-left: 12px; background: var(--glacier); }
+.desmos__graph { position: relative; flex: 1; min-height: 0;
+  background-color: var(--surface);
+  background-image: linear-gradient(var(--grid-major) 1px, transparent 1px), linear-gradient(90deg, var(--grid-major) 1px, transparent 1px),
+                    linear-gradient(var(--grid-minor) 1px, transparent 1px), linear-gradient(90deg, var(--grid-minor) 1px, transparent 1px);
+  background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
+  background-position: calc(50% + 50px) calc(50% + 50px), calc(50% + 50px) calc(50% + 50px), calc(50% + 10px) calc(50% + 10px), calc(50% + 10px) calc(50% + 10px); }
+.desmos__graph::before, .desmos__graph::after { content: ""; position: absolute; background: var(--muted); opacity: .55; }
+.desmos__graph::before { left: 0; right: 0; top: 50%; height: 1.5px; }
+.desmos__graph::after { top: 0; bottom: 0; left: 50%; width: 1.5px; }
+.desmos__note { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.icon-btn { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--r-sm); color: var(--muted); }
+.icon-btn:hover { background: var(--chip); color: var(--ink); }
+.resizer { position: relative; z-index: 3; flex: 0 0 12px; margin: 0 -6px; cursor: col-resize; touch-action: none; }
+.resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; background: transparent; transition: background-color .15s; }
+.resizer:hover::before, .resizer:focus-visible::before, .is-resizing .resizer::before { background: var(--glacier); }
+.resizer:focus-visible { outline: none; }
+.resizer__grip { position: absolute; top: 50%; left: 50%; width: 8px; height: 34px; transform: translate(-50%, -50%); border: 1px solid var(--line); border-radius: 4px; background: var(--surface) radial-gradient(circle, var(--muted) .9px, transparent 1.2px) center / 4px 6px; }
+.resizer:focus-visible .resizer__grip { border-color: var(--glacier); box-shadow: 0 0 0 2px var(--glacier); }
+
+/* 11 · Popovers ----------------------------------------------------------- */
+.popover { position: absolute; z-index: 30; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--pop-shadow); }
+.pop__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -4px -6px 0 0; }
+.pop__title { font-size: 15px; font-weight: 650; }
+.pop__sub { font-size: 12.5px; font-weight: 400; color: var(--muted); }
+.qmenu { top: calc(var(--topbar-h) - 6px); left: 52px; width: 562px; max-width: calc(100vw - 24px); padding: 18px 20px 14px; animation: drop .16s var(--ease); }
+.qlegend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 16px; padding: 0 0 14px; border-bottom: 1px solid var(--line); list-style: none; font-size: 12.5px; color: var(--muted); }
+.qlegend li { display: flex; align-items: center; gap: 8px; }
+.mini { position: relative; width: 16px; height: 16px; border: 1px dashed var(--contour); border-radius: 4px; background: var(--surface); }
+.mini--answered { border: 1px solid color-mix(in srgb, var(--glacier) 30%, transparent); background: var(--glacier-soft); }
+.mini--current { border: 2px solid var(--ink); }
+.mini--flag { border: 0; color: var(--alpenglow); }
+.mini--flag .ico { width: 16px; height: 16px; }
+.qgrid { display: grid; grid-template-columns: repeat(11, 40px); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.tile { position: relative; display: grid; place-items: center; width: 40px; height: 40px; border: 1px dashed var(--contour); border-radius: var(--r-sm); background: var(--surface); font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); transition: border-color .12s, background-color .12s; }
+.tile:hover { border-color: var(--glacier); }
+.tile[data-answered] { border: 1px solid color-mix(in srgb, var(--glacier) 30%, transparent); background: var(--glacier-soft); color: var(--glacier-ink); }
+.tile[data-current] { border: 2px solid var(--ink); }
+.tile__flag { position: absolute; top: -7px; right: -7px; display: none; padding: 1px; border-radius: 50%; background: var(--surface); color: var(--alpenglow); }
+.tile__flag .ico { width: 14px; height: 14px; }
+.tile[data-flagged] .tile__flag { display: block; }
+.ico .fill { fill: none; }
+.tile__flag .ico .fill, .mini--flag .ico .fill { fill: currentColor; }
+.pop__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.qmenu__counts { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.qmenu__counts strong { font-weight: 600; color: var(--ink); }
+.legend { bottom: calc(var(--bottombar-h) - 6px); left: 12px; width: 540px; max-width: calc(100vw - 24px); max-height: calc(100vh - var(--bottombar-h) - 16px); overflow: auto; padding: 18px 20px 14px; animation: lift .16s var(--ease); }
+.legend__cols { columns: 2; column-gap: 28px; margin-top: 10px; }
+.legend__group { break-inside: avoid; padding-bottom: 12px; }
+.legend__group h3 { margin-bottom: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.legend__group dl { margin: 0; }
+.legend__row { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
+.legend__row dt { display: flex; gap: 3px; min-width: 64px; }
+.legend__row dd { margin: 0; font-size: 13px; }
+.legend__note { padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+
+/* 12 · Reference sheet ---------------------------------------------------- */
+.refsheet { position: absolute; z-index: 20; top: var(--topbar-h); bottom: var(--bottombar-h); right: 0; width: var(--ref-w); max-width: 100%; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--paper); box-shadow: var(--sheet-shadow); animation: slide .22s var(--ease); }
+.refsheet:focus { outline: none; }
+.refsheet__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 12px 14px 20px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.refsheet__title { font-size: 15px; font-weight: 650; }
+.refsheet__body { flex: 1; overflow: auto; padding: 14px 14px 20px; overscroll-behavior: contain; }
+.refgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ref { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.ref--wide { grid-column: 1 / -1; }
+.ref__name { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.ref__figs { display: flex; gap: 8px; }
+.ref__figs figure { flex: 1; margin: 0; }
+.ref__figs figcaption { font-size: 12px; font-weight: 500; text-align: center; color: var(--ink); }
+.fig { display: block; width: 100%; height: 72px; fill: none; stroke: var(--muted); stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.fig .dash { stroke-dasharray: 3 3; }
+.fig .dot { fill: var(--muted); stroke: none; }
+.fig text { fill: var(--ink); stroke: none; font: italic 11px var(--serif); }
+.fig text.ang { fill: var(--muted); font: 8.5px var(--app); }
+.ref__formula { font: 17px/1.4 var(--serif); }
+.frac { display: inline-flex; flex-direction: column; margin: 0 .12em; font-size: .7em; line-height: 1.05; text-align: center; vertical-align: .42em; }
+.frac > span + span { border-top: 1px solid currentColor; }
+.fact { display: flex; align-items: baseline; gap: 10px; margin-top: 8px; font-size: 13px; }
+.fact__num { min-width: 3.2em; font: 600 18px/1 var(--serif); font-variant-numeric: lining-nums; }
+.fact__aside { color: var(--muted); }
+
+/* 13 · Responsive --------------------------------------------------------- */
+@media (max-width: 1140px) {
+  .tool .k, .qtrigger .k, .preview__label, .timer__msg-extra, .legend-toggle__label { display: none; }
+  .question__inner { padding: 24px 28px 48px; }
+}
+@media (max-height: 760px) {
+  :root { --topbar-h: 56px; --bottombar-h: 60px; }
+  .question__inner { padding-top: 20px; padding-bottom: 28px; }
+  .choices { gap: 8px; }
+  .qbar { margin-bottom: 20px; padding-bottom: 12px; }
+  .stem { margin-bottom: 20px; }
+  .stem__text { font-size: 19px; }
+  .choice { min-height: 54px; padding-block: 9px; }
+  .nudge { margin-top: 14px; }
+}
+
+/* 14 · Motion + forced colors -------------------------------------------- */
+@keyframes rise { from { opacity: 0; transform: translateY(4px); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes drop { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes lift { from { opacity: 0; transform: translateY(4px); } }
+@keyframes slide { from { opacity: 0; transform: translateX(16px); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+@media (forced-colors: active) {
+  .choice[data-selected] { outline: 3px solid Highlight; }
+  .tile[data-answered], .tile[data-current] { border: 2px solid CanvasText; }
+  .seg { forced-color-adjust: none; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- Top bar: where am I · how much time · tools -->
+  <header class="topbar">
+    <div class="lead">
+      <span class="i mark" data-icon="mark" aria-hidden="true"></span>
+      <div class="titles">
+        <p class="titles__module">Math <span aria-hidden="true">·</span> Module 1 of 2</p>
+        <button class="qtrigger" id="qmenu-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="qmenu" aria-keyshortcuts="M">
+          Question <span data-bind="current">7</span> of 22
+          <span class="i" data-icon="chevronDown" aria-hidden="true"></span><kbd class="k" aria-hidden="true">M</kbd>
+        </button>
+      </div>
+    </div>
+
+    <div class="timer" id="timer">
+      <span class="i timer__clock" data-icon="clock" aria-hidden="true"></span>
+      <div class="timer__readout" role="timer">
+        <span class="sr-only">Time remaining: </span>
+        <span class="timer__digits" id="timer-digits">21:48</span>
+        <span class="timer__hidden" id="timer-hidden" hidden>Hidden</span>
+      </div>
+      <p class="timer__msg" id="timer-msg" hidden><strong>5 minutes left.</strong><span class="timer__msg-extra">Leave no blanks; guesses are free.</span></p>
+      <button class="timer__btn" id="timer-ack" type="button" hidden>OK</button>
+      <button class="timer__btn" id="timer-toggle" type="button" aria-label="Hide timer" aria-keyshortcuts="T">Hide</button>
+    </div>
+
+    <div class="tools">
+      <button class="tool" id="desmos-toggle" type="button" aria-pressed="false" aria-controls="desmos" aria-keyshortcuts="Shift+D">
+        <span class="i" data-icon="graph" aria-hidden="true"></span>Desmos<kbd class="k" aria-hidden="true">⇧D</kbd>
+      </button>
+      <button class="tool" id="ref-toggle" type="button" aria-expanded="false" aria-controls="refsheet" aria-keyshortcuts="R">
+        <span class="i" data-icon="reference" aria-hidden="true"></span>Reference<kbd class="k" aria-hidden="true">R</kbd>
+      </button>
+    </div>
+  </header>
+
+  <div class="stage" id="stage">
+    <svg class="contour" id="contour" viewBox="0 0 640 460" aria-hidden="true" focusable="false"></svg>
+
+    <aside class="desmos" id="desmos" aria-labelledby="desmos-title" data-focus-fallback="desmos-toggle" hidden>
+      <div class="desmos__head">
+        <span class="i" data-icon="graph" aria-hidden="true"></span>
+        <h2 class="desmos__title" id="desmos-title">Desmos graphing calculator</h2>
+        <button class="icon-btn" id="desmos-close" type="button" aria-label="Collapse calculator" title="Collapse (⇧D)"><span class="i" data-icon="collapse"></span></button>
+      </div>
+      <!-- The real calculator mounts here. Shortcuts stay quiet while focus is inside [data-capture-keys]. -->
+      <div class="desmos__embed" data-capture-keys>
+        <div aria-hidden="true">
+          <div class="desmos__expr desmos__expr--active"><span class="desmos__idx">1</span><span class="desmos__caret"></span></div>
+          <div class="desmos__expr"><span class="desmos__idx">2</span></div>
+        </div>
+        <div class="desmos__graph" aria-hidden="true"></div>
+        <p class="desmos__note">Placeholder · the live calculator embeds here</p>
+      </div>
+    </aside>
+    <div class="resizer" id="desmos-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="desmos" aria-label="Resize calculator" aria-valuemin="300" aria-valuemax="720" aria-valuenow="400" data-focus-fallback="desmos-toggle" hidden><span class="resizer__grip" aria-hidden="true"></span></div>
+
+    <main class="question" id="question" tabindex="-1" aria-labelledby="q-heading">
+      <div class="question__frame">
+        <div class="question__inner">
+          <div class="qbar">
+            <h1 class="qnum" id="q-heading"><span class="sr-only">Question </span><span data-bind="current">7</span></h1>
+            <button class="pill-btn flag" id="flag-btn" type="button" aria-pressed="false" aria-keyshortcuts="F">
+              <span class="i" data-icon="flag" aria-hidden="true"></span>Flag for review<kbd class="k" aria-hidden="true">F</kbd>
+            </button>
+            <span class="qbar__spacer"></span>
+            <button class="pill-btn elim" id="elim-btn" type="button" aria-pressed="false" aria-keyshortcuts="E">
+              <span class="abc" aria-hidden="true">ABC</span>Eliminate<kbd class="k" aria-hidden="true">E</kbd>
+            </button>
+          </div>
+
+          <div class="stem" id="stem"></div>
+
+          <fieldset class="choices" id="choices" data-focus-fallback="elim-btn">
+            <legend class="sr-only">Answer choices</legend>
+          </fieldset>
+
+          <section class="nudge" id="nudge" aria-labelledby="nudge-title" data-focus-fallback="question" hidden>
+            <h2 class="eyebrow" id="nudge-title">Pacing</h2>
+            <p class="nudge__text"><strong id="nudge-lead"></strong> <span id="nudge-body"></span></p>
+            <div class="nudge__actions">
+              <button class="btn btn--secondary btn--sm" id="nudge-go" type="button"></button>
+              <button class="btn btn--text btn--sm" id="nudge-stay" type="button">I’m close</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Bottom bar: help · where the module stands · back / next -->
+  <footer class="bottombar">
+    <div class="bottombar__lead">
+      <button class="btn btn--ghost btn--sm" id="legend-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="legend" aria-keyshortcuts="?">
+        <span class="i" data-icon="keyboard" aria-hidden="true"></span><span class="legend-toggle__label">Shortcuts</span><kbd class="k" aria-hidden="true">?</kbd>
+      </button>
+      <div class="preview" role="group" aria-labelledby="preview-label">
+        <span class="preview__label" id="preview-label">Preview</span>
+        <button class="chip" id="preview-five" type="button" aria-pressed="false" aria-keyshortcuts="5">5:00 left<kbd class="k" aria-hidden="true">5</kbd></button>
+        <button class="chip" id="preview-nudge" type="button" aria-pressed="false" aria-keyshortcuts="9">90 s nudge<kbd class="k" aria-hidden="true">9</kbd></button>
+      </div>
+    </div>
+
+    <button class="progress" id="progress" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="qmenu">
+      <span class="progress__track" id="progress-track" aria-hidden="true"></span>
+      <span class="progress__caption" id="progress-caption"></span>
+    </button>
+
+    <nav class="nav" aria-label="Question navigation">
+      <button class="btn btn--secondary" id="back-btn" type="button" aria-keyshortcuts="ArrowLeft"><span class="i" data-icon="arrowLeft" aria-hidden="true"></span>Back</button>
+      <button class="btn btn--primary" id="next-btn" type="button" aria-keyshortcuts="ArrowRight"><span id="next-label">Next</span><span class="i" data-icon="arrowRight" aria-hidden="true"></span></button>
+    </nav>
+  </footer>
+
+  <!-- Question menu -->
+  <section class="popover qmenu" id="qmenu" role="dialog" aria-labelledby="qmenu-title" data-focus-fallback="qmenu-trigger" hidden>
+    <header class="pop__head">
+      <h2 class="pop__title" id="qmenu-title">Questions <span class="pop__sub">Math · Module 1</span></h2>
+      <button class="icon-btn" id="qmenu-close" type="button" aria-label="Close question menu"><span class="i" data-icon="close"></span></button>
+    </header>
+    <ul class="qlegend" aria-label="Key">
+      <li><span class="mini mini--current" aria-hidden="true"></span>Current</li>
+      <li><span class="mini" aria-hidden="true"></span>Unanswered</li>
+      <li><span class="mini mini--answered" aria-hidden="true"></span>Answered</li>
+      <li><span class="i mini mini--flag" data-icon="flag" aria-hidden="true"></span>Flagged for review</li>
+    </ul>
+    <p class="sr-only" id="qgrid-hint">Arrow keys move between questions. Enter goes there.</p>
+    <ol class="qgrid" id="qgrid" aria-describedby="qgrid-hint"></ol>
+    <footer class="pop__foot">
+      <p class="qmenu__counts" id="qmenu-counts"></p>
+      <button class="btn btn--text btn--sm" id="next-flagged" type="button"></button>
+    </footer>
+  </section>
+
+  <!-- Keyboard legend -->
+  <section class="popover legend" id="legend" role="dialog" aria-labelledby="legend-title" data-focus-fallback="legend-toggle" hidden>
+    <header class="pop__head">
+      <h2 class="pop__title" id="legend-title">Keyboard</h2>
+      <button class="icon-btn" id="legend-close" type="button" aria-label="Close keyboard list"><span class="i" data-icon="close"></span></button>
+    </header>
+    <div class="legend__cols" id="legend-body"></div>
+    <p class="legend__note">Plain D picks choice D, so Desmos lives on ⇧D. In the question menu, arrows move and Enter jumps.</p>
+  </section>
+
+  <!-- Reference sheet: non-modal, so the question stays usable beside it -->
+  <aside class="refsheet" id="refsheet" role="dialog" aria-modal="false" aria-labelledby="ref-title" tabindex="-1" data-focus-fallback="ref-toggle" hidden>
+    <header class="refsheet__head">
+      <div>
+        <h2 class="refsheet__title" id="ref-title">Reference</h2>
+        <p class="pop__sub">The same formulas you get on test day.</p>
+      </div>
+      <button class="icon-btn" id="ref-close" type="button" aria-label="Close reference sheet"><span class="i" data-icon="close"></span></button>
+    </header>
+    <div class="refsheet__body">
+      <div class="refgrid" id="refgrid"></div>
+    </div>
+  </aside>
+
+  <p class="sr-only" id="announcer" aria-live="polite" aria-atomic="true"></p>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ======================================================================
+     1 · Config + content
+     ====================================================================== */
+  const TOTAL = 22;
+  const LETTERS = ['A', 'B', 'C', 'D'];
+  const START_SECONDS = 21 * 60 + 48;
+  const FIVE_MINUTES = 5 * 60;
+  const NUDGE_AFTER = 90;            // seconds on a single question
+  const FIVE_ALERT_MS = 20000;       // the 5:00 line folds back into the timer after this
+  const DESMOS = { min: 300, max: 720, initial: 400, step: 24 };
+  const GRID_COLS = 11;
+  const FIVE_COPY = '5 minutes left. Leave no blanks; guesses are free.';
+
+  const QUESTIONS = {
+    7: {
+      stem: 'The function <i>f</i> is defined by <span class="math"><i>f</i>(<i>x</i>) = 2<i>x</i><sup>2</sup> − 12<i>x</i> + 23</span>. What is the minimum value of <i>f</i>(<i>x</i>)?',
+      spoken: 'The function f is defined by f of x equals 2 x squared, minus 12 x, plus 23. What is the minimum value of f of x?',
+      choices: { A: '3', B: '5', C: '6', D: '23' },
+    },
+  };
+
+  const FRAC = (n, d) => `<span class="frac"><span>${n}</span><span>${d}</span></span>`;
+
+  // Figures are drawn on a 120 × 72 grid in currentColor so they follow the theme.
+  const FIG = {
+    circle: '<circle cx="60" cy="36" r="27"/><path d="M60 36h27"/><circle class="dot" cx="60" cy="36" r="1.7"/><text x="71" y="32">r</text>',
+    rectangle: '<rect x="28" y="14" width="64" height="40" rx="1.5"/><text x="58" y="67">ℓ</text><text x="97" y="38">w</text>',
+    triangle: '<path d="M18 56H102L74 12Z"/><path class="dash" d="M74 12V56"/><path d="M68 56v-6h6"/><text x="78" y="38">h</text><text x="57" y="68">b</text>',
+    pythagorean: '<path d="M30 58H94L30 14Z"/><path d="M30 51h7v7"/><text x="20" y="40">a</text><text x="60" y="69">b</text><text x="66" y="32">c</text>',
+    special3060: '<path d="M30 58V16L104 58Z"/><path d="M30 51h7v7"/><text x="19" y="41">x</text><text x="57" y="69">x√3</text><text x="70" y="33">2x</text><text class="ang" x="33" y="31">60°</text><text class="ang" x="78" y="55">30°</text>',
+    special45: '<path d="M34 58V14L78 58Z"/><path d="M34 51h7v7"/><text x="23" y="40">s</text><text x="53" y="69">s</text><text x="60" y="33">s√2</text><text class="ang" x="36" y="33">45°</text><text class="ang" x="58" y="55">45°</text>',
+    box: '<path d="M22 28H76V60H22Z"/><path d="M22 28L40 14H94L76 28M94 14V46L76 60"/><path class="dash" d="M40 14V46H94M40 46L22 60"/><text x="46" y="70">ℓ</text><text x="88" y="62">w</text><text x="12" y="47">h</text>',
+    cylinder: '<ellipse cx="60" cy="16" rx="26" ry="7"/><path d="M34 16V56M86 16V56"/><path d="M34 56A26 7 0 0 0 86 56"/><path class="dash" d="M34 56A26 7 0 0 1 86 56"/><path d="M60 16H86"/><circle class="dot" cx="60" cy="16" r="1.5"/><text x="90" y="17">r</text><text x="24" y="40">h</text>',
+    sphere: '<circle cx="60" cy="36" r="27"/><path d="M33 36A27 7 0 0 0 87 36"/><path class="dash" d="M33 36A27 7 0 0 1 87 36"/><path d="M60 36L79 17"/><circle class="dot" cx="60" cy="36" r="1.6"/><text x="62" y="25">r</text>',
+    cone: '<path d="M34 56L60 8L86 56"/><path d="M34 56A26 9 0 0 0 86 56"/><path class="dash" d="M34 56A26 9 0 0 1 86 56M60 8V56"/><path d="M60 56H86"/><path d="M60 51h5v5"/><text x="52" y="37">h</text><text x="72" y="54">r</text>',
+    pyramid: '<path d="M26 58H78L96 44M26 58L61 10L78 58M61 10L96 44"/><path class="dash" d="M26 58L44 44H96M44 44L61 10M61 10V51"/><text x="48" y="69">ℓ</text><text x="90" y="57">w</text><text x="64" y="38">h</text>',
+  };
+
+  const REFERENCE = [
+    { name: 'Circle', figs: [{ k: 'circle' }], formulas: ['<i>A</i> = π<i>r</i><sup>2</sup>', '<i>C</i> = 2π<i>r</i>'],
+      spoken: 'Radius r. Area A equals pi r squared. Circumference C equals 2 pi r.' },
+    { name: 'Rectangle', figs: [{ k: 'rectangle' }], formulas: ['<i>A</i> = ℓ<i>w</i>'],
+      spoken: 'Length l, width w. Area A equals l times w.' },
+    { name: 'Triangle', figs: [{ k: 'triangle' }], formulas: [`<i>A</i> = ${FRAC(1, 2)}<i>bh</i>`],
+      spoken: 'Base b, height h. Area A equals one half b h.' },
+    { name: 'Pythagorean theorem', figs: [{ k: 'pythagorean' }], formulas: ['<i>c</i><sup>2</sup> = <i>a</i><sup>2</sup> + <i>b</i><sup>2</sup>'],
+      spoken: 'Right triangle with legs a and b and hypotenuse c. c squared equals a squared plus b squared.' },
+    { name: 'Special right triangles', wide: true,
+      figs: [{ k: 'special3060', caption: '30°–60°–90°' }, { k: 'special45', caption: '45°–45°–90°' }], formulas: [],
+      spoken: '30, 60, 90 triangle: sides x, x root 3, and 2 x. 45, 45, 90 triangle: sides s, s, and s root 2.' },
+    { name: 'Rectangular box', figs: [{ k: 'box' }], formulas: ['<i>V</i> = ℓ<i>wh</i>'],
+      spoken: 'Volume V equals length times width times height.' },
+    { name: 'Cylinder', figs: [{ k: 'cylinder' }], formulas: ['<i>V</i> = π<i>r</i><sup>2</sup><i>h</i>'],
+      spoken: 'Volume V equals pi r squared h.' },
+    { name: 'Sphere', figs: [{ k: 'sphere' }], formulas: [`<i>V</i> = ${FRAC(4, 3)}π<i>r</i><sup>3</sup>`],
+      spoken: 'Volume V equals four thirds pi r cubed.' },
+    { name: 'Cone', figs: [{ k: 'cone' }], formulas: [`<i>V</i> = ${FRAC(1, 3)}π<i>r</i><sup>2</sup><i>h</i>`],
+      spoken: 'Volume V equals one third pi r squared h.' },
+    { name: 'Pyramid', figs: [{ k: 'pyramid' }], formulas: [`<i>V</i> = ${FRAC(1, 3)}ℓ<i>wh</i>`],
+      spoken: 'Volume V equals one third l w h.' },
+  ];
+
+  const ICONS = {
+    mark: '<path d="M2 16 8 6l3.5 5.5 2-3L18 16"/><path d="M6.1 9.3l1.3 1 1.2-1 1 .9"/>',
+    clock: '<circle cx="10" cy="11" r="6.5"/><path d="M10 7.8V11l2.2 1.4M8.2 2.6h3.6"/>',
+    chevronDown: '<path d="m6 8 4 4 4-4"/>',
+    graph: '<path d="M3.5 3v13.5H17"/><path d="M5.5 14.5c1.9-5.6 3.9-8.6 6.1-8.6 1.9 0 2.7 2.3 4.9 2.3"/>',
+    reference: '<path d="M4 3.5V16h12.5Z"/><path d="M4 12.4h3.6V16"/>',
+    flag: '<path d="M5 17.5V3"/><path class="fill" d="M5 3.6h9.4l-2.1 3.6 2.1 3.6H5"/>',
+    arrowLeft: '<path d="M16 10H4.5M9 5.5 4.5 10 9 14.5"/>',
+    arrowRight: '<path d="M4 10h11.5M11 5.5l4.5 4.5-4.5 4.5"/>',
+    close: '<path d="m5.5 5.5 9 9m0-9-9 9"/>',
+    collapse: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M8 4v12M13.2 8l-2 2 2 2"/>',
+    keyboard: '<rect x="2.5" y="5" width="15" height="10" rx="2"/><path d="M5.5 8h1M9.5 8h1M13.5 8h1M6.5 12h7"/>',
+  };
+  const icon = name => `<svg class="ico" viewBox="0 0 20 20" aria-hidden="true" focusable="false">${ICONS[name]}</svg>`;
+
+  /* ======================================================================
+     2 · State
+     ====================================================================== */
+  // A realistic mid-module snapshot: 1–6 seen, 3 answered-but-unsure, 5 skipped on the nudge's advice.
+  function seedQuestions() {
+    const seeds = {
+      1: { answer: 'B', elapsed: 71 },
+      2: { answer: 'D', elapsed: 84 },
+      3: { answer: 'A', elapsed: 152, flagged: true },
+      4: { answer: 'C', elapsed: 66 },
+      5: { elapsed: 96, flagged: true },
+      6: { answer: 'B', elapsed: 77 },
+      7: { elapsed: 38, struck: ['D'] },
+    };
+    const questions = {};
+    for (let n = 1; n <= TOTAL; n++) {
+      const q = { answer: null, flagged: false, struck: [], elapsed: 0, ...seeds[n] };
+      q.nudge = q.elapsed >= NUDGE_AFTER ? 'done' : 'idle';   // 'idle' | 'shown' | 'done'
+      questions[n] = q;
+    }
+    return questions;
+  }
+
+  const initialState = {
+    current: 7,
+    remaining: START_SECONDS,
+    timerHidden: false,
+    five: 'off',             // 'off' | 'alert' | 'ack'
+    fivePreviewFrom: null,   // real time left, parked while previewing 5:00
+    eliminator: false,
+    questions: seedQuestions(),
+    desmos: { open: false, width: DESMOS.initial },
+    reference: false,
+    popover: null,           // 'menu' | 'legend' | null
+  };
+
+  /* ======================================================================
+     3 · Reducer (pure: drops straight into React's useReducer)
+     ====================================================================== */
+  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+  const currentQ = s => s.questions[s.current];
+  const patchQuestion = (s, n, patch) => ({ ...s, questions: { ...s.questions, [n]: { ...s.questions[n], ...patch } } });
+  const without = (list, item) => list.filter(x => x !== item);
+
+  function nextFlagged(s) {
+    for (let i = 1; i < TOTAL; i++) {
+      const n = ((s.current - 1 + i) % TOTAL) + 1;
+      if (s.questions[n].flagged) return n;
+    }
+    return null;
+  }
+
+  function reducer(s, a) {
+    switch (a.type) {
+      case 'TICK': {
+        if (s.remaining <= 0) return s;
+        const q = currentQ(s);
+        const elapsed = q.elapsed + 1;
+        const nudge = q.nudge === 'idle' && elapsed >= NUDGE_AFTER ? 'shown' : q.nudge;
+        const next = patchQuestion({ ...s, remaining: s.remaining - 1 }, s.current, { elapsed, nudge });
+        // At 5:00 the timer comes back even if hidden, once.
+        return next.remaining <= FIVE_MINUTES && s.five === 'off' ? { ...next, five: 'alert', timerHidden: false } : next;
+      }
+      case 'SELECT': {
+        const q = currentQ(s);
+        if (q.answer === a.letter) return s;
+        // Choosing a crossed-out answer un-crosses it.
+        return patchQuestion(s, s.current, { answer: a.letter, struck: without(q.struck, a.letter) });
+      }
+      case 'TOGGLE_STRIKE': {
+        const q = currentQ(s);
+        // With the eliminator off, a strike always crosses out (and turns the mode on).
+        const strike = !s.eliminator || !q.struck.includes(a.letter);
+        const struck = strike ? [...without(q.struck, a.letter), a.letter] : without(q.struck, a.letter);
+        const answer = strike && q.answer === a.letter ? null : q.answer;
+        return patchQuestion({ ...s, eliminator: true }, s.current, { struck, answer });
+      }
+      case 'TOGGLE_ELIMINATOR': return { ...s, eliminator: !s.eliminator };
+      case 'TOGGLE_FLAG': return patchQuestion(s, s.current, { flagged: !currentQ(s).flagged });
+      case 'GO': {
+        const n = clamp(a.n, 1, TOTAL);
+        const base = s.popover === 'menu' ? { ...s, popover: null } : s;
+        if (n === s.current) return base;
+        // A nudge only ever shows once per question.
+        const settled = currentQ(base).nudge === 'shown' ? patchQuestion(base, s.current, { nudge: 'done' }) : base;
+        return { ...settled, current: n };
+      }
+      case 'NEXT': return s.current === TOTAL ? { ...s, popover: 'menu' } : reducer(s, { type: 'GO', n: s.current + 1 });
+      case 'BACK': return s.current === 1 ? s : reducer(s, { type: 'GO', n: s.current - 1 });
+      case 'NEXT_FLAGGED': { const n = nextFlagged(s); return n ? reducer(s, { type: 'GO', n }) : s; }
+      case 'TOGGLE_TIMER': return { ...s, timerHidden: !s.timerHidden, five: s.five === 'alert' ? 'ack' : s.five };
+      case 'ACK_FIVE': return s.five === 'alert' ? { ...s, five: 'ack' } : s;
+      case 'PREVIEW_FIVE': {
+        if (s.fivePreviewFrom !== null) {
+          const remaining = s.fivePreviewFrom;
+          return { ...s, remaining, fivePreviewFrom: null, five: remaining <= FIVE_MINUTES ? 'ack' : 'off' };
+        }
+        return { ...s, fivePreviewFrom: s.remaining, remaining: FIVE_MINUTES, five: 'alert', timerHidden: false };
+      }
+      case 'PREVIEW_NUDGE': {
+        const q = currentQ(s);
+        return q.nudge === 'shown'
+          ? patchQuestion(s, s.current, { nudge: 'done' })
+          : patchQuestion(s, s.current, { nudge: 'shown', elapsed: Math.max(q.elapsed, NUDGE_AFTER) });
+      }
+      case 'DISMISS_NUDGE': return patchQuestion(s, s.current, { nudge: 'done' });
+      case 'NUDGE_MOVE_ON': return reducer(patchQuestion(s, s.current, { flagged: true, nudge: 'done' }), { type: 'NEXT' });
+      case 'TOGGLE_DESMOS': return { ...s, desmos: { ...s.desmos, open: !s.desmos.open } };
+      case 'SET_DESMOS_WIDTH': {
+        const width = Math.round(clamp(a.width, DESMOS.min, Math.max(DESMOS.min, a.max)));
+        return width === s.desmos.width ? s : { ...s, desmos: { ...s.desmos, width } };
+      }
+      case 'TOGGLE_REFERENCE': return { ...s, reference: !s.reference };
+      case 'TOGGLE_POPOVER': return { ...s, popover: s.popover === a.name ? null : a.name };
+      case 'CLOSE_POPOVER': return s.popover ? { ...s, popover: null } : s;
+      case 'ESCAPE': // closes whatever sits on top, one layer at a time
+        if (s.popover) return { ...s, popover: null };
+        if (s.five === 'alert') return { ...s, five: 'ack' };
+        if (s.reference) return { ...s, reference: false };
+        return s;
+      default: return s;
+    }
+  }
+
+  /* ======================================================================
+     4 · Selectors + copy
+     ====================================================================== */
+  const fmtTime = sec => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const spokenTime = sec => {
+    const m = Math.floor(sec / 60), r = sec % 60;
+    return [m && `${m} minute${m === 1 ? '' : 's'}`, r && `${r} second${r === 1 ? '' : 's'}`].filter(Boolean).join(' ') || '0 seconds';
+  };
+  function tally(s) {
+    const all = Object.values(s.questions);
+    const answered = all.filter(q => q.answer).length;
+    return { answered, left: TOTAL - answered, flagged: all.filter(q => q.flagged).length };
+  }
+  function nudgeCopy(s) {
+    const q = currentQ(s);
+    const next = s.current < TOTAL ? s.current + 1 : null;
+    let body;
+    if (!q.answer && !q.flagged) body = 'Put in your best guess (A–D), flag it, and move on. It’ll still be here.';
+    else if (!q.answer) body = 'Put in your best guess (A–D) and move on. The flag will bring you back.';
+    else if (!q.flagged) body = 'Your answer’s in, so flag it and move on. Come back if there’s time.';
+    else body = 'It’s answered and flagged, so you’re safe to move on.';
+    const action = q.flagged ? (next ? `Go to ${next}` : 'Review questions') : (next ? `Flag and go to ${next}` : 'Flag and review');
+    return { lead: 'About 90 seconds on this one.', body, action };
+  }
+  // What a screen reader hears after each action.
+  function describe(a, p, s) {
+    const q = currentQ(s);
+    const out = [];
+    switch (a.type) {
+      case 'SELECT': if (p.current === s.current) out.push(`Answer ${a.letter} selected.`); break;
+      case 'TOGGLE_STRIKE': out.push(q.struck.includes(a.letter) ? `Choice ${a.letter} crossed out.` : `Choice ${a.letter} restored.`); break;
+      case 'TOGGLE_ELIMINATOR': out.push(s.eliminator ? `Eliminator on.${q.struck.length ? ` Crossed out: ${[...q.struck].sort().join(', ')}.` : ''}` : 'Eliminator off.'); break;
+      case 'TOGGLE_FLAG': out.push(q.flagged ? 'Flagged for review.' : 'Flag removed.'); break;
+      case 'TOGGLE_TIMER': out.push(s.timerHidden ? 'Timer hidden.' : `Timer shown. ${spokenTime(s.remaining)} left.`); break;
+      case 'TOGGLE_DESMOS': out.push(s.desmos.open ? 'Desmos calculator open.' : 'Desmos calculator collapsed.'); break;
+      case 'TOGGLE_REFERENCE': out.push(s.reference ? 'Reference sheet open.' : 'Reference sheet closed.'); break;
+    }
+    if (s.current !== p.current) out.push(`Question ${s.current} of ${TOTAL}.${q.flagged ? ' Flagged.' : ''}${q.answer ? ` Your answer: ${q.answer}.` : ''}`);
+    if (s.five === 'alert' && p.five !== 'alert') out.push(FIVE_COPY);
+    const wasShown = p.current === s.current && p.questions[s.current].nudge === 'shown';
+    if (q.nudge === 'shown' && !wasShown) { const c = nudgeCopy(s); out.push(`${c.lead} ${c.body}`); }
+    return out.join(' ');
+  }
+
+  /* ======================================================================
+     5 · Keymap: one table drives both the handler and the legend
+     ====================================================================== */
+  const noMods = e => !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+  const plain = key => e => noMods(e) && e.key.toLowerCase() === key;
+  const KEYMAP = [
+    { group: 'Answer', keys: ['A–D'], spoken: 'A to D', label: 'Choose an answer',
+      match: e => noMods(e) && /^[abcd]$/i.test(e.key), action: e => ({ type: 'SELECT', letter: e.key.toUpperCase() }) },
+    { group: 'Answer', keys: ['⌥', 'A–D'], spoken: 'Option plus A to D', label: 'Cross out, or bring back',
+      match: e => e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && /^Key[ABCD]$/.test(e.code), action: e => ({ type: 'TOGGLE_STRIKE', letter: e.code.slice(3) }) },
+    { group: 'Answer', keys: ['E'], label: 'Eliminator mode', match: plain('e'), action: () => ({ type: 'TOGGLE_ELIMINATOR' }) },
+    { group: 'Answer', keys: ['F'], label: 'Flag for review', match: plain('f'), action: () => ({ type: 'TOGGLE_FLAG' }) },
+    { group: 'Move', keys: ['←'], spoken: 'Left arrow', label: 'Back', repeat: true,
+      match: e => noMods(e) && e.key === 'ArrowLeft', action: () => ({ type: 'BACK' }) },
+    { group: 'Move', keys: ['→'], spoken: 'Right arrow', label: 'Next', repeat: true,
+      match: e => noMods(e) && e.key === 'ArrowRight', action: () => ({ type: 'NEXT' }) },
+    { group: 'Move', keys: ['M'], label: 'Question menu', inPopover: true, match: plain('m'), action: () => ({ type: 'TOGGLE_POPOVER', name: 'menu' }) },
+    { group: 'Tools', keys: ['⇧', 'D'], spoken: 'Shift D', label: 'Desmos calculator',
+      match: e => e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'd', action: () => ({ type: 'TOGGLE_DESMOS' }) },
+    { group: 'Tools', keys: ['R'], label: 'Reference sheet', match: plain('r'), action: () => ({ type: 'TOGGLE_REFERENCE' }) },
+    { group: 'Tools', keys: ['T'], label: 'Hide or show the timer', match: plain('t'), action: () => ({ type: 'TOGGLE_TIMER' }) },
+    { group: 'Help', keys: ['?'], spoken: 'Question mark', label: 'This list', inPopover: true,
+      match: e => e.key === '?' && !e.metaKey && !e.ctrlKey, action: () => ({ type: 'TOGGLE_POPOVER', name: 'legend' }) },
+    { group: 'Help', keys: ['Esc'], spoken: 'Escape', label: 'Close what’s on top', inPopover: true,
+      match: e => e.key === 'Escape', action: () => ({ type: 'ESCAPE' }) },
+    { group: 'Preview', keys: ['5'], label: 'Jump to 5:00 left', match: plain('5'), action: () => ({ type: 'PREVIEW_FIVE' }) },
+    { group: 'Preview', keys: ['9'], label: 'Show the 90-second nudge', match: plain('9'), action: () => ({ type: 'PREVIEW_NUDGE' }) },
+  ];
+
+  /* ======================================================================
+     6 · View: build once
+     ====================================================================== */
+  const byId = id => document.getElementById(id);
+  const range = n => Array.from({ length: n }, (_, i) => i + 1);
+  const refs = {
+    app: byId('app'), stage: byId('stage'), contour: byId('contour'),
+    qTrigger: byId('qmenu-trigger'), binds: document.querySelectorAll('[data-bind="current"]'),
+    timer: byId('timer'), timerDigits: byId('timer-digits'), timerHidden: byId('timer-hidden'),
+    timerMsg: byId('timer-msg'), timerAck: byId('timer-ack'), timerToggle: byId('timer-toggle'),
+    desmosToggle: byId('desmos-toggle'), refToggle: byId('ref-toggle'),
+    desmos: byId('desmos'), desmosClose: byId('desmos-close'), resizer: byId('desmos-resizer'),
+    question: byId('question'), flagBtn: byId('flag-btn'), elimBtn: byId('elim-btn'), stem: byId('stem'), choices: byId('choices'),
+    nudge: byId('nudge'), nudgeLead: byId('nudge-lead'), nudgeBody: byId('nudge-body'), nudgeGo: byId('nudge-go'), nudgeStay: byId('nudge-stay'),
+    legendToggle: byId('legend-toggle'), previewFive: byId('preview-five'), previewNudge: byId('preview-nudge'),
+    progress: byId('progress'), progressTrack: byId('progress-track'), progressCaption: byId('progress-caption'),
+    backBtn: byId('back-btn'), nextBtn: byId('next-btn'), nextLabel: byId('next-label'),
+    qmenu: byId('qmenu'), qmenuClose: byId('qmenu-close'), qgrid: byId('qgrid'), qmenuCounts: byId('qmenu-counts'), nextFlaggedBtn: byId('next-flagged'),
+    legend: byId('legend'), legendClose: byId('legend-close'), legendBody: byId('legend-body'),
+    refsheet: byId('refsheet'), refClose: byId('ref-close'), refgrid: byId('refgrid'),
+    announcer: byId('announcer'),
+    rows: {}, tiles: {}, segs: {},
+  };
+
+  function buildIcons() {
+    document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+  }
+
+  function buildChoices() {
+    refs.choices.insertAdjacentHTML('beforeend', LETTERS.map(L => `
+      <div class="choice-row">
+        <label class="choice">
+          <input class="sr-only" type="radio" name="answer" value="${L}" aria-keyshortcuts="${L}">
+          <span class="choice__letter" aria-hidden="true">${L}</span>
+          <span class="choice__text" aria-hidden="true"></span>
+        </label>
+        <button class="strike" type="button" data-letter="${L}" aria-keyshortcuts="Alt+${L}" hidden>
+          <span class="strike__glyph" aria-hidden="true">${L}</span><span class="strike__undo" aria-hidden="true">Undo</span>
+        </button>
+      </div>`).join(''));
+    refs.choices.querySelectorAll('.choice-row').forEach((row, i) => {
+      refs.rows[LETTERS[i]] = { label: row.querySelector('.choice'), input: row.querySelector('input'), text: row.querySelector('.choice__text'), strike: row.querySelector('.strike') };
+    });
+  }
+
+  function buildMenu() {
+    refs.qgrid.innerHTML = range(TOTAL).map(n =>
+      `<li><button class="tile" type="button" data-n="${n}" tabindex="-1">${n}<span class="tile__flag" aria-hidden="true">${icon('flag')}</span></button></li>`).join('');
+    refs.qgrid.querySelectorAll('.tile').forEach(t => { refs.tiles[t.dataset.n] = t; });
+    refs.progressTrack.innerHTML = range(TOTAL).map(n => `<span class="seg" data-n="${n}"></span>`).join('');
+    refs.progressTrack.querySelectorAll('.seg').forEach(seg => { refs.segs[seg.dataset.n] = seg; });
+  }
+
+  function buildLegend() {
+    const groups = [...new Set(KEYMAP.map(b => b.group))];
+    refs.legendBody.innerHTML = groups.map(g => `
+      <section class="legend__group">
+        <h3>${g}</h3>
+        <dl>${KEYMAP.filter(b => b.group === g).map(b => `
+          <div class="legend__row">
+            <dt aria-label="${b.spoken || b.keys.join(' ')}">${b.keys.map(k => `<kbd aria-hidden="true">${k}</kbd>`).join('')}</dt>
+            <dd>${b.label}</dd>
+          </div>`).join('')}
+        </dl>
+      </section>`).join('');
+  }
+
+  function buildReference() {
+    const figure = f => `<figure><svg class="fig" viewBox="0 0 120 72" aria-hidden="true" focusable="false">${FIG[f.k]}</svg>${f.caption ? `<figcaption aria-hidden="true">${f.caption}</figcaption>` : ''}</figure>`;
+    const cards = REFERENCE.map(r => `
+      <section class="ref${r.wide ? ' ref--wide' : ''}">
+        <h3 class="ref__name">${r.name}</h3>
+        <div class="ref__figs">${r.figs.map(figure).join('')}</div>
+        ${r.formulas.map(f => `<p class="ref__formula" aria-hidden="true">${f}</p>`).join('')}
+        <p class="sr-only">${r.spoken}</p>
+      </section>`).join('');
+    const facts = `
+      <section class="ref">
+        <h3 class="ref__name">Angles and arcs</h3>
+        <p class="fact"><span class="fact__num">360°</span><span>in a circle<br><span class="fact__aside">that’s 2π radians</span></span></p>
+        <p class="fact"><span class="fact__num">180°</span><span>in a triangle</span></p>
+      </section>`;
+    refs.refgrid.innerHTML = cards + facts;
+  }
+
+  // Peak's contour motif, generated once: rings around a summit just off the bottom-right corner.
+  function buildContour() {
+    const f = v => v.toFixed(1);
+    const smooth = pts => {
+      const n = pts.length;
+      let d = `M${f(pts[0][0])} ${f(pts[0][1])}`;
+      for (let i = 0; i < n; i++) {
+        const [p0, p1, p2, p3] = [pts[(i - 1 + n) % n], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]];
+        d += `C${f(p1[0] + (p2[0] - p0[0]) / 6)} ${f(p1[1] + (p2[1] - p0[1]) / 6)} ${f(p2[0] - (p3[0] - p1[0]) / 6)} ${f(p2[1] - (p3[1] - p1[1]) / 6)} ${f(p2[0])} ${f(p2[1])}`;
+      }
+      return d + 'Z';
+    };
+    let d = '';
+    for (let k = 1; k <= 11; k++) {
+      const base = 8 + k * 30, cx = 560 - k * 6, cy = 430 - k * 3, pts = [];
+      for (let i = 0; i < 36; i++) {
+        const t = (i / 36) * Math.PI * 2;
+        const w = 1 + 0.11 * Math.sin(3 * t + k * 0.2) + 0.06 * Math.sin(5 * t - k * 0.3) + 0.035 * Math.cos(7 * t + k * 0.4);
+        pts.push([cx + Math.cos(t) * base * w * 1.3, cy + Math.sin(t) * base * w]);
+      }
+      d += smooth(pts);
+    }
+    refs.contour.innerHTML = `<path d="${d}"/>`;
+  }
+
+  /* ======================================================================
+     7 · View: render from state (each block maps to a React component)
+     ====================================================================== */
+  const setBool = (el, attr, on) => el.toggleAttribute(attr, !!on);
+  const maxDesmosWidth = () => clamp(refs.stage.clientWidth - 440, DESMOS.min, DESMOS.max);
+  let renderedStemFor = null;
+
+  function renderHeader(s) {
+    refs.binds.forEach(el => { el.textContent = s.current; });
+    refs.qTrigger.setAttribute('aria-expanded', String(s.popover === 'menu'));
+    refs.desmosToggle.setAttribute('aria-pressed', String(s.desmos.open));
+    refs.refToggle.setAttribute('aria-expanded', String(s.reference));
+  }
+
+  function renderTimer(s) {
+    const alert = s.five === 'alert';
+    setBool(refs.timer, 'data-low', s.remaining <= FIVE_MINUTES);
+    refs.timerDigits.textContent = fmtTime(s.remaining);
+    refs.timerDigits.hidden = s.timerHidden;
+    refs.timerHidden.hidden = !s.timerHidden;
+    refs.timerMsg.hidden = !alert;
+    refs.timerAck.hidden = !alert;
+    refs.timerToggle.hidden = alert;
+    refs.timerToggle.textContent = s.timerHidden ? 'Show' : 'Hide';
+    refs.timerToggle.setAttribute('aria-label', s.timerHidden ? 'Show timer' : 'Hide timer');
+  }
+
+  function renderQuestion(s) {
+    const q = currentQ(s);
+    refs.flagBtn.setAttribute('aria-pressed', String(q.flagged));
+    refs.elimBtn.setAttribute('aria-pressed', String(s.eliminator));
+    if (renderedStemFor === s.current) return;
+    renderedStemFor = s.current;
+    const content = QUESTIONS[s.current];
+    refs.stem.innerHTML = content
+      ? `<p class="stem__text" aria-hidden="true">${content.stem}</p><p class="sr-only">${content.spoken}</p>`
+      : `<p class="stem__note">Only question 7 is written out in this prototype. Answering, flagging, and crossing out all still work here.</p>
+         <span class="skel skel--a"></span><span class="skel skel--b"></span><span class="skel skel--c"></span>`;
+    LETTERS.forEach(L => {
+      refs.rows[L].text.innerHTML = content ? content.choices[L] : '<span class="skel skel--choice"></span>';
+    });
+  }
+
+  function renderChoices(s) {
+    const q = currentQ(s);
+    const content = QUESTIONS[s.current];
+    LETTERS.forEach(L => {
+      const row = refs.rows[L];
+      const struck = s.eliminator && q.struck.includes(L);
+      const selected = q.answer === L;
+      setBool(row.label, 'data-selected', selected);
+      setBool(row.label, 'data-struck', struck);
+      row.input.checked = selected;
+      row.input.setAttribute('aria-label', `${L}${content ? `, ${content.choices[L]}` : ''}${struck ? ', crossed out' : ''}`);
+      row.strike.hidden = !s.eliminator;
+      setBool(row.strike, 'data-struck', struck);
+      row.strike.setAttribute('aria-label', struck ? `Undo cross-out of choice ${L}` : `Cross out choice ${L}`);
+    });
+  }
+
+  function renderNudge(s) {
+    const shown = currentQ(s).nudge === 'shown';
+    refs.nudge.hidden = !shown;
+    refs.previewNudge.setAttribute('aria-pressed', String(shown));
+    if (!shown) return;
+    const c = nudgeCopy(s);
+    refs.nudgeLead.textContent = c.lead;
+    refs.nudgeBody.textContent = c.body;
+    refs.nudgeGo.textContent = c.action;
+  }
+
+  function renderFooter(s) {
+    const t = tally(s);
+    refs.backBtn.setAttribute('aria-disabled', String(s.current === 1));
+    refs.nextLabel.textContent = s.current === TOTAL ? 'Review' : 'Next';
+    refs.progressCaption.textContent = `${t.answered} of ${TOTAL} answered · ${t.flagged} flagged`;
+    refs.progress.setAttribute('aria-label', `Question menu. ${t.answered} of ${TOTAL} answered, ${t.flagged} flagged.`);
+    refs.progress.setAttribute('aria-expanded', String(s.popover === 'menu'));
+    refs.previewFive.setAttribute('aria-pressed', String(s.fivePreviewFrom !== null));
+    refs.legendToggle.setAttribute('aria-expanded', String(s.popover === 'legend'));
+    range(TOTAL).forEach(n => {
+      const q = s.questions[n], seg = refs.segs[n];
+      setBool(seg, 'data-answered', q.answer);
+      setBool(seg, 'data-flagged', q.flagged);
+      setBool(seg, 'data-current', n === s.current);
+    });
+  }
+
+  function renderMenu(s) {
+    refs.qmenu.hidden = s.popover !== 'menu';
+    refs.legend.hidden = s.popover !== 'legend';
+    const t = tally(s);
+    refs.qmenuCounts.innerHTML = `<strong>${t.answered}</strong> answered · <strong>${t.left}</strong> to go · <strong>${t.flagged}</strong> flagged`;
+    const nf = nextFlagged(s);
+    refs.nextFlaggedBtn.textContent = nf ? `Next flagged: ${nf} →` : 'No other flags';
+    refs.nextFlaggedBtn.setAttribute('aria-disabled', String(!nf));
+    range(TOTAL).forEach(n => {
+      const q = s.questions[n], tile = refs.tiles[n], cur = n === s.current;
+      setBool(tile, 'data-answered', q.answer);
+      setBool(tile, 'data-flagged', q.flagged);
+      setBool(tile, 'data-current', cur);
+      if (cur) tile.setAttribute('aria-current', 'step'); else tile.removeAttribute('aria-current');
+      tile.setAttribute('aria-label', `Question ${n}${cur ? ', current' : ''}, ${q.answer ? 'answered' : 'unanswered'}${q.flagged ? ', flagged for review' : ''}`);
+    });
+  }
+
+  function renderPanels(s) {
+    refs.desmos.hidden = !s.desmos.open;
+    refs.resizer.hidden = !s.desmos.open;
+    refs.app.style.setProperty('--desmos-w', `${s.desmos.width}px`);
+    refs.resizer.setAttribute('aria-valuenow', String(s.desmos.width));
+    refs.resizer.setAttribute('aria-valuemax', String(maxDesmosWidth()));
+    refs.resizer.setAttribute('aria-valuetext', `${s.desmos.width} pixels wide`);
+    refs.refsheet.hidden = !s.reference;
+    setBool(refs.app, 'data-ref-open', s.reference);
+  }
+
+  function render(s) {
+    renderHeader(s);
+    renderTimer(s);
+    renderQuestion(s);
+    renderChoices(s);
+    renderNudge(s);
+    renderFooter(s);
+    renderMenu(s);
+    renderPanels(s);
+  }
+
+  /* ======================================================================
+     8 · Store + effects (useReducer + useEffect in a React port)
+     ====================================================================== */
+  let state = initialState;
+  let menuOpener = null;
+  let fiveTimer = 0;
+
+  function dispatch(action) {
+    const prev = state;
+    const next = reducer(prev, action);
+    if (next === prev) return;
+    const active = document.activeElement;
+    state = next;
+    render(next);
+    afterRender(next, prev, active);
+    const msg = describe(action, prev, next);
+    if (msg) announce(msg);
+  }
+
+  function announce(msg) {
+    refs.announcer.textContent = '';
+    requestAnimationFrame(() => { refs.announcer.textContent = msg; });
+  }
+
+  function focusTile(n) {
+    Object.values(refs.tiles).forEach(t => { t.tabIndex = -1; });
+    refs.tiles[n].tabIndex = 0;
+    refs.tiles[n].focus();
+  }
+
+  const isRendered = el => el && el.isConnected && el.getClientRects().length > 0;
+
+  function afterRender(s, p, active) {
+    // Opening things moves focus in; closing hands it back.
+    if (s.popover === 'menu' && p.popover !== 'menu') focusTile(s.current);
+    if (s.popover === 'legend' && p.popover !== 'legend') refs.legendClose.focus();
+    if (s.reference && !p.reference) refs.refsheet.focus();
+    if (s.current !== p.current && refs.qmenu.contains(active)) refs.question.focus();
+    if (p.popover === 'menu' && s.popover !== 'menu') {
+      if (refs.qmenu.contains(active) && s.current === p.current) (menuOpener || refs.qTrigger).focus();
+      menuOpener = null;
+    }
+
+    // If whatever had focus just disappeared, land on its declared fallback.
+    const now = document.activeElement;
+    if (active && active !== document.body && !isRendered(active) && (!now || now === document.body || !isRendered(now))) {
+      const host = active.closest('[data-focus-fallback]');
+      const target = host && byId(host.dataset.focusFallback);
+      if (target && isRendered(target)) target.focus();
+      else refs.question.focus();
+    }
+    if (active === refs.timerAck && !isRendered(refs.timerAck)) refs.timerToggle.focus();
+
+    // The 5:00 line folds into the tinted timer after a while.
+    if (s.five === 'alert' && p.five !== 'alert') {
+      clearTimeout(fiveTimer);
+      fiveTimer = setTimeout(() => dispatch({ type: 'ACK_FIVE' }), FIVE_ALERT_MS);
+    }
+    if (s.five !== 'alert' && p.five === 'alert') clearTimeout(fiveTimer);
+  }
+
+  /* ---------- Keyboard ---------- */
+  const NAV_KEY = /^(Arrow|Home$|End$)/;
+  function onKeyDown(e) {
+    if (e.defaultPrevented || e.isComposing) return;
+    const t = e.target instanceof Element ? e.target : document.body;
+    if (t.closest('textarea, select, [contenteditable]:not([contenteditable="false"]), [data-capture-keys], input:not([type="radio"])')) return;
+    if (NAV_KEY.test(e.key) && t.closest('[role="separator"], .qgrid')) return;   // they own their arrows
+    const binding = KEYMAP.find(b => b.match(e));
+    if (!binding) return;
+    if (state.popover && !binding.inPopover) return;
+    e.preventDefault();
+    if (e.repeat && !binding.repeat) return;
+    dispatch(binding.action(e));
+  }
+
+  function onGridKey(e) {
+    const n = Number(e.target.dataset && e.target.dataset.n);
+    if (!n) return;
+    const delta = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: GRID_COLS, ArrowUp: -GRID_COLS }[e.key];
+    const to = delta ? n + delta : e.key === 'Home' ? 1 : e.key === 'End' ? TOTAL : null;
+    if (to === null) return;
+    e.preventDefault();
+    focusTile(clamp(to, 1, TOTAL));
+  }
+
+  /* ---------- Desmos resize ---------- */
+  function onResizeStart(e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    refs.resizer.setPointerCapture(e.pointerId);
+    refs.app.classList.add('is-resizing');
+    const left = refs.stage.getBoundingClientRect().left;
+    const move = ev => dispatch({ type: 'SET_DESMOS_WIDTH', width: ev.clientX - left, max: maxDesmosWidth() });
+    const end = () => {
+      refs.app.classList.remove('is-resizing');
+      refs.resizer.removeEventListener('pointermove', move);
+      refs.resizer.removeEventListener('pointerup', end);
+      refs.resizer.removeEventListener('pointercancel', end);
+    };
+    refs.resizer.addEventListener('pointermove', move);
+    refs.resizer.addEventListener('pointerup', end);
+    refs.resizer.addEventListener('pointercancel', end);
+  }
+  function onResizeKey(e) {
+    const w = state.desmos.width, step = e.shiftKey ? DESMOS.step * 3 : DESMOS.step;
+    const to = { ArrowLeft: w - step, ArrowRight: w + step, Home: DESMOS.min, End: DESMOS.max }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    dispatch({ type: 'SET_DESMOS_WIDTH', width: to, max: maxDesmosWidth() });
+  }
+
+  /* ---------- Wiring ---------- */
+  function wire() {
+    const on = (el, type, fn) => el.addEventListener(type, fn);
+    const act = (el, action) => on(el, 'click', () => { if (el.getAttribute('aria-disabled') !== 'true') dispatch(action); });
+
+    window.addEventListener('keydown', onKeyDown, true);
+    on(refs.qgrid, 'keydown', onGridKey);
+    on(refs.qgrid, 'click', e => { const tile = e.target.closest('.tile'); if (tile) dispatch({ type: 'GO', n: Number(tile.dataset.n) }); });
+
+    on(refs.qTrigger, 'click', () => { menuOpener = refs.qTrigger; dispatch({ type: 'TOGGLE_POPOVER', name: 'menu' }); });
+    on(refs.progress, 'click', () => { menuOpener = refs.progress; dispatch({ type: 'TOGGLE_POPOVER', name: 'menu' }); });
+    act(refs.qmenuClose, { type: 'CLOSE_POPOVER' });
+    act(refs.nextFlaggedBtn, { type: 'NEXT_FLAGGED' });
+    act(refs.legendToggle, { type: 'TOGGLE_POPOVER', name: 'legend' });
+    act(refs.legendClose, { type: 'CLOSE_POPOVER' });
+
+    act(refs.timerToggle, { type: 'TOGGLE_TIMER' });
+    act(refs.timerAck, { type: 'ACK_FIVE' });
+    act(refs.desmosToggle, { type: 'TOGGLE_DESMOS' });
+    act(refs.desmosClose, { type: 'TOGGLE_DESMOS' });
+    act(refs.refToggle, { type: 'TOGGLE_REFERENCE' });
+    act(refs.refClose, { type: 'TOGGLE_REFERENCE' });
+    act(refs.flagBtn, { type: 'TOGGLE_FLAG' });
+    act(refs.elimBtn, { type: 'TOGGLE_ELIMINATOR' });
+    act(refs.backBtn, { type: 'BACK' });
+    act(refs.nextBtn, { type: 'NEXT' });
+    act(refs.nudgeGo, { type: 'NUDGE_MOVE_ON' });
+    act(refs.nudgeStay, { type: 'DISMISS_NUDGE' });
+    act(refs.previewFive, { type: 'PREVIEW_FIVE' });
+    act(refs.previewNudge, { type: 'PREVIEW_NUDGE' });
+
+    on(refs.choices, 'change', e => { if (e.target.name === 'answer') dispatch({ type: 'SELECT', letter: e.target.value }); });
+    on(refs.choices, 'click', e => { const b = e.target.closest('.strike'); if (b) dispatch({ type: 'TOGGLE_STRIKE', letter: b.dataset.letter }); });
+
+    on(refs.resizer, 'pointerdown', onResizeStart);
+    on(refs.resizer, 'keydown', onResizeKey);
+    on(refs.resizer, 'dblclick', () => dispatch({ type: 'SET_DESMOS_WIDTH', width: DESMOS.initial, max: maxDesmosWidth() }));
+    on(window, 'resize', () => dispatch({ type: 'SET_DESMOS_WIDTH', width: state.desmos.width, max: maxDesmosWidth() }));
+
+    // Popovers close on an outside click or when focus leaves them.
+    const popoverParts = () => state.popover === 'menu' ? [refs.qmenu, refs.qTrigger, refs.progress]
+      : state.popover === 'legend' ? [refs.legend, refs.legendToggle] : [];
+    on(document, 'pointerdown', e => {
+      if (state.popover && !popoverParts().some(el => el.contains(e.target))) dispatch({ type: 'CLOSE_POPOVER' });
+    });
+    on(document, 'focusin', e => {
+      if (state.popover && !popoverParts().some(el => el.contains(e.target))) dispatch({ type: 'CLOSE_POPOVER' });
+    });
+
+    setInterval(() => dispatch({ type: 'TICK' }), 1000);
+  }
+
+  /* ======================================================================
+     9 · Boot
+     ====================================================================== */
+  buildIcons();
+  buildChoices();
+  buildMenu();
+  buildLegend();
+  buildReference();
+  buildContour();
+  refs.tiles[state.current].tabIndex = 0;
+  render(state);
+  wire();
+})();
+</script>
+</body>
+</html>
