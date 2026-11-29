@@ -139,7 +139,8 @@ def num(v, *, signed: bool = True) -> str:
     neg = q < 0
     q = abs(q)
     body = mn(q.p) if q.q == 1 else mfrac(mn(q.p), mn(q.q))
-    return (mo(MINUS) if neg and signed else "") + body
+    # A negative is ONE node, so it can sit inside mfrac/msup (which take exactly two children).
+    return mrow(mo(MINUS), body) if neg and signed else body
 
 
 def dec(v) -> str:
@@ -386,6 +387,72 @@ def check_numeric(rendered: dict, truth) -> list[str]:
 
 
 # ---- generic checks every instance must pass -------------------------------------------------
+ARITY = {"msup": 2, "msub": 2, "mfrac": 2, "mroot": 2, "msubsup": 3}
+
+
+def mathml_arity_problems(html: str) -> list[str]:
+    """msup/mfrac/mroot take exactly two children; an extra sibling renders (and reads back) wrong, e.g. an
+    ungrouped minus inside a fraction showing (-16)/4 as '-164'."""
+    out: list[str] = []
+
+    def walk(node):
+        if isinstance(node, str):
+            return
+        want = ARITY.get(node.tag)
+        if want is not None:
+            kids = [k for k in node.kids if not (isinstance(k, str) and not k.strip())]
+            if len(kids) != want:
+                out.append(f"<{node.tag}> has {len(kids)} children, needs {want}")
+        for k in node.kids:
+            walk(k)
+    walk(mathtext.build(html))
+    return out
+
+
+_NUM = re.compile(r"\d+(?:\.\d+)?")
+
+
+def paths_reach_key(rendered: dict) -> list[str]:
+    """PRD F13: both paths reach the key. Every number in the key answer must appear in each path's steps."""
+    probs = []
+    for sol in rendered.get("solutions") or []:
+        if not _path_reaches(rendered, sol):
+            probs.append(f"{sol.get('path')} path never reaches the key {_answers(rendered)[:1]!r}")
+    return probs
+
+
+def _answers(rendered: dict) -> list[str]:
+    """Every accepted way the answer can appear: the keyed choice's text, or any accepted numeric entry."""
+    key = rendered.get("key") or []
+    if rendered.get("format") == "mc":
+        return [plain_text((rendered.get("choices") or {}).get(k, "")) for k in key[:1]]
+    return list(key)
+
+
+def _path_reaches(rendered: dict, sol: dict) -> bool:
+    have = set(_NUM.findall(" ".join(plain_text(step) for step in sol.get("steps") or [])))
+    return any(set(_NUM.findall(a)) <= have for a in _answers(rendered) if _NUM.findall(a))
+
+
+def end_paths_at_answer(rendered: dict) -> dict:
+    """Each path ends where she lands: the choice to pick, or what to enter. A path that already states the
+    answer is left alone; the check in paths_reach_key then guards that every path reaches the key."""
+    key = rendered.get("key") or []
+    sols = rendered.get("solutions") or []
+    if not key or not sols:
+        return rendered
+    if rendered.get("format") == "mc":
+        final = t(f"That's choice {key[0]}: ") + (rendered.get("choices") or {}).get(key[0], "")
+    else:
+        final = t(f"Enter {key[0]}.")
+    out = []
+    for sol in sols:
+        if not _path_reaches(rendered, sol):
+            sol = {**sol, "steps": [*sol.get("steps", []), final]}
+        out.append(sol)
+    return {**rendered, "solutions": out}
+
+
 def generic_problems(family: Family, rendered: dict) -> list[str]:
     probs: list[str] = []
     fmt = rendered.get("format")
@@ -400,6 +467,7 @@ def generic_problems(family: Family, rendered: dict) -> list[str]:
     for h in html_parts:
         if sanitize_html(h) != h:
             probs.append(f"markup is not sanitizer-stable: {h[:80]!r}")
+        probs += [f"markup: {m}" for m in mathml_arity_problems(h)]
     if not rendered.get("stem"):
         probs.append("empty stem")
     if not rendered.get("rationale"):
@@ -409,6 +477,8 @@ def generic_problems(family: Family, rendered: dict) -> list[str]:
         probs.append("solutions must have one algebra and one desmos path")
     elif sum(bool(s.get("faster")) for s in sols) != 1 or any(not s.get("steps") for s in sols):
         probs.append("exactly one path is faster and both have steps")
+    else:
+        probs += paths_reach_key(rendered)
     key = rendered.get("key") or []
     traps = rendered.get("distractor_traps") or {}
     if fmt == "mc":

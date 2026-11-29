@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from ..models import Item
-from .base import Family, generic_problems
+from .base import Family, end_paths_at_answer, generic_problems
 
 
 @dataclass
@@ -41,7 +41,7 @@ def build(family: Family | str, seed: int) -> Instance:
     fam = get(family) if isinstance(family, str) else family
     difficulty = fam.difficulty_for(seed)
     params = fam.sample(rng_for(fam.name, seed), difficulty)
-    rendered = fam.render(params)
+    rendered = end_paths_at_answer(fam.render(params))
     problems = generic_problems(fam, rendered)
     try:
         problems += fam.verify(params, rendered)

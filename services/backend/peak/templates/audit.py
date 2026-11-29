@@ -30,6 +30,7 @@ class Row:
     key_errors: int = 0
     dup_choices: int = 0
     bad_entries: int = 0
+    bad_paths: int = 0  # a solution path that never reaches the key (PRD F13)
     other: int = 0
     distinct: int = 0
     levels: Counter = field(default_factory=Counter)
@@ -39,7 +40,7 @@ class Row:
     @property
     def clean(self) -> bool:
         return (self.stored == self.n and not self.key_errors and not self.dup_choices and not self.bad_entries
-                and not self.other)
+                and not self.bad_paths and not self.other)
 
 
 def _classify(row: Row, problems: list[str]):
@@ -48,6 +49,8 @@ def _classify(row: Row, problems: list[str]):
             row.dup_choices += 1
         elif "invalid entry" in p:
             row.bad_entries += 1
+        elif "path never reaches the key" in p:
+            row.bad_paths += 1
         elif p.startswith(("markup", "solutions", "exactly one path", "no rationale", "empty stem", "difficulty")):
             row.other += 1
         else:
@@ -104,18 +107,18 @@ def audit(n: int = 200, families: list[str] | None = None) -> list[Row]:
 
 
 def table(rows: list[Row]) -> str:
-    head = ("family", "skill", "fmt", "n", "stored", "key_err", "dup_ch", "bad_entry", "other", "distinct",
+    head = ("family", "skill", "fmt", "n", "stored", "key_err", "dup_ch", "bad_entry", "bad_path", "other", "distinct",
             "e/m/h", "faster alg/des")
     lines = [head]
     for r in rows:
         lines.append((r.family, r.skill_id.split(".")[1][:28], r.fmt, str(r.n), str(r.stored), str(r.key_errors),
-                      str(r.dup_choices), str(r.bad_entries), str(r.other), str(r.distinct),
+                      str(r.dup_choices), str(r.bad_entries), str(r.bad_paths), str(r.other), str(r.distinct),
                       f"{r.levels['easy']}/{r.levels['medium']}/{r.levels['hard']}",
                       f"{r.faster['algebra']}/{r.faster['desmos']}"))
     tot = ("TOTAL", "", "", str(sum(r.n for r in rows)), str(sum(r.stored for r in rows)),
            str(sum(r.key_errors for r in rows)), str(sum(r.dup_choices for r in rows)),
-           str(sum(r.bad_entries for r in rows)), str(sum(r.other for r in rows)), str(sum(r.distinct for r in rows)),
-           "", "")
+           str(sum(r.bad_entries for r in rows)), str(sum(r.bad_paths for r in rows)), str(sum(r.other for r in rows)),
+           str(sum(r.distinct for r in rows)), "", "")
     lines.append(tot)
     widths = [max(len(line[i]) for line in lines) for i in range(len(head))]
     out = [" | ".join(c.ljust(w) for c, w in zip(line, widths)) for line in lines]
